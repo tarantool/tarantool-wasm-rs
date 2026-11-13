@@ -55,7 +55,7 @@ use wasmtime_wasi_tls::{WasiTlsCtx, WasiTlsCtxBuilder, WasiTlsCtxView, WasiTlsVi
 
 use crate::ffi;
 use crate::runtime::{
-    executor::{Executor, TxMode},
+    executor::{ChainedExecutor, Executor, TxMode},
     lifecycle, metrics,
     tx::{begin_shutdown, drain_stopping_queue, run_on_tx_detached},
     wasm_fiber::{WasmFiber, WasmFiberCanceler, WasmFiberStatus},

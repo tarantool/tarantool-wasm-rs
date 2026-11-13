@@ -14,7 +14,6 @@ use crate::bindings::LuaCallbackHandler;
 use crate::runtime::convert::{from_rmpv, msgpack_bytes_to_rmpv, rmpv_to_msgpack_bytes, to_rmpv};
 use crate::runtime::lifecycle::{self, RuntimeLifecycle};
 use crate::runtime::metrics;
-use crate::runtime::tarantool_wasm::install_call_chain;
 use crate::runtime::tarantool_wasm::SyncWasmStates;
 use mlua::prelude::LuaThreadStatus;
 use mlua::{HookTriggers, VmState};
@@ -205,7 +204,6 @@ impl lua_callback::HostHandler for SyncWasmStates {
                 .name
                 .clone()
         };
-        let call_chain = self.call_chain();
         let canceled = Arc::new(AtomicBool::new(false));
         let _cancel_on_drop = CallbackCancellation {
             canceled: Arc::clone(&canceled),
@@ -214,7 +212,6 @@ impl lua_callback::HostHandler for SyncWasmStates {
         self.executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let _call_chain_guard = install_call_chain(call_chain);
                 let lua_thread = tarantool::lua_state();
                 // SAFETY: execution is pinned to Tarantool's TX thread and
                 // the thread handle keeps the underlying state alive for this call.

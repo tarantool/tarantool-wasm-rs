@@ -364,8 +364,12 @@ impl SyncWasmStates {
         state.tx_fiber = None;
     }
 
-    pub fn executor(&self) -> Executor {
-        self.state.lock().unwrap().executor.clone()
+    /// Executor for host calls made by this instance, bound to its current
+    /// call chain so re-entrant calls from anything the task triggers are
+    /// rejected instead of deadlocking (see [`ChainedExecutor`]).
+    pub fn executor(&self) -> ChainedExecutor {
+        let state = self.state.lock().unwrap();
+        ChainedExecutor::new(state.executor.clone(), state.call_chain.clone())
     }
     pub(crate) fn caller_session_id(&self) -> Option<u64> {
         self.state.lock().unwrap().caller_session_id
@@ -384,14 +388,6 @@ impl SyncWasmStates {
         call_chain.push(state.instance_thread_id);
         state.call_chain = call_chain;
         Ok(())
-    }
-
-    pub(crate) fn call_chain(&self) -> CallChain {
-        self.state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .call_chain
-            .clone()
     }
 
     // Retained for the (now unused) task-rescheduling path: transactions used

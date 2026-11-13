@@ -2,10 +2,12 @@
 //! cooperative multitasking environment.
 
 use std::sync::Arc;
+use std::thread::ThreadId;
 use std::time::Instant;
 
 use crate::runtime::{
     metrics,
+    tarantool_wasm::install_call_chain,
     tx::{tx_push, TxCtx},
     tx_fiber::{Job, TxFiber},
 };
@@ -95,6 +97,47 @@ impl ExecutorImpl for TxFiberExecutor {
         reply_rx
             .await
             .expect("transaction fiber dropped a job without replying")
+    }
+}
+
+/// An [`Executor`] bound to the call chain of the component instance that owns
+/// it.
+///
+/// Host calls run their task on the TX thread (or on the transaction's
+/// dedicated fiber), *not* on the fiber that entered the guest. Anything such a
+/// task triggers synchronously (an `on_replace` trigger, a Lua callback, a
+/// `wasm.call`) therefore runs on a fiber that has no active call chain, so
+/// the re-entrancy check in `reentrancy.rs` would see an empty chain, let the
+/// call through, and queue work for a guest thread that is blocked waiting for
+/// this very task: a deadlock instead of a clean error. Installing the chain
+/// around every task makes that check see the real chain and reject the call.
+#[derive(Debug, Clone)]
+pub struct ChainedExecutor {
+    inner: Executor,
+    call_chain: Vec<ThreadId>,
+}
+
+impl ChainedExecutor {
+    pub(crate) fn new(inner: Executor, call_chain: Vec<ThreadId>) -> Self {
+        Self { inner, call_chain }
+    }
+
+    /// Execute a closure with the owning instance's call chain installed on
+    /// the fiber that runs it.
+    pub async fn execute<F, R>(&self, task: F) -> R
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let call_chain = self.call_chain.clone();
+        self.inner
+            .execute(move || {
+                // An empty chain means no guest call is active (e.g. instance
+                // setup); there is nothing to protect, so skip the bookkeeping.
+                let _guard = (!call_chain.is_empty()).then(|| install_call_chain(call_chain));
+                task()
+            })
+            .await
     }
 }
 
