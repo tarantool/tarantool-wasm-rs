@@ -10,7 +10,7 @@ use super::resource::{
     from_rmpv_with_instance, mark_consumed, to_rmpv_with_instance_tracking, InstanceLease,
     LuaWasmResource,
 };
-use crate::bindings::lua_callback::callback_registry_key;
+use crate::bindings::lua_callback::{callback_registry_key, install_callback_runner};
 use crate::runtime::convert::{from_rmpv, msgpack_bytes_to_rmpv, rmpv_to_msgpack_bytes, to_rmpv};
 use crate::runtime::metrics::TimingSnapshot;
 use crate::runtime::tarantool_wasm::resources::SessionCallResult;
@@ -1205,6 +1205,7 @@ pub(crate) fn create_module(lua: &Lua) -> LuaResult<LuaTable> {
         "unregister_callback",
         lua.create_function(unregister_callback)?,
     )?;
+    install_callback_runner(lua)?;
     Ok(module)
 }
 

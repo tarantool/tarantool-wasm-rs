@@ -1,26 +1,38 @@
 //! Host calls from WebAssembly components into registered Lua closures.
 
-use std::{
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    time::{Duration, Instant},
-};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc as std_mpsc;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
 
 use crate::bindings::docs::adder::lua_callback;
 use crate::bindings::helpers::debug_assert_tx_thread;
 use crate::bindings::LuaCallbackHandler;
-use crate::runtime::convert::{from_rmpv, msgpack_bytes_to_rmpv, rmpv_to_msgpack_bytes, to_rmpv};
+use crate::runtime::convert::{from_rmpv, msgpack_bytes_to_rmpv};
 use crate::runtime::lifecycle::{self, RuntimeLifecycle};
 use crate::runtime::metrics;
 use crate::runtime::tarantool_wasm::SyncWasmStates;
-use mlua::prelude::LuaThreadStatus;
-use mlua::{HookTriggers, VmState};
+use lazy_static::lazy_static;
+use mlua::{Function, Lua, LuaString};
+use tarantool::coio::coio_call;
 use tarantool::tlua::AsLua;
 use wasmtime::component::Resource;
 
 pub(crate) const CALLBACK_REGISTRY_PREFIX: &str = "tarantool-wasm-rs.callback.";
+const CALLBACK_RUNNER_KEY: &str = "tarantool-wasm-rs.callback_runner";
+
+/// Poll interval for a callback result while checking cancellation/deadline.
+const CALLBACK_POLL: Duration = Duration::from_millis(10);
+
+lazy_static! {
+    /// Maps an in-flight callback id to the channel that receives its result.
+    static ref CALLBACK_RESULT_TXS: StdMutex<
+        HashMap<u64, std_mpsc::Sender<Result<Vec<u8>, String>>>,
+    > = StdMutex::new(HashMap::new());
+}
+
+static CALLBACK_RESULT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn callback_registry_key(name: &str) -> String {
     format!("{CALLBACK_REGISTRY_PREFIX}{name}")
@@ -36,39 +48,10 @@ impl Drop for CallbackCancellation {
     }
 }
 
-#[derive(Clone)]
-struct CallbackControl {
-    name: String,
-    canceled: Arc<AtomicBool>,
-    deadline: Option<Instant>,
-}
-
-impl CallbackControl {
-    fn check(&self) -> mlua::Result<()> {
-        if self.canceled.load(Ordering::Acquire) || lifecycle::state() != RuntimeLifecycle::Running
-        {
-            return Err(mlua::Error::runtime(format!(
-                "Lua callback `{}` was canceled",
-                self.name
-            )));
-        }
-        if self
-            .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            return Err(mlua::Error::runtime(format!(
-                "Lua callback `{}` timed out",
-                self.name
-            )));
-        }
-        Ok(())
-    }
-}
-
 fn callback_registration(
-    lua: &mlua::Lua,
+    lua: &Lua,
     name: &str,
-) -> Result<(mlua::Function, Option<Duration>), String> {
+) -> Result<(Function, Option<Duration>), String> {
     let key = callback_registry_key(name);
     let registration: mlua::Value = lua
         .named_registry_value(&key)
@@ -90,8 +73,72 @@ fn callback_registration(
     }
 }
 
+/// Deliver a callback result (already MessagePack-encoded by the callback
+/// fiber) to the Rust channel that is waiting for it.
+fn deliver_callback_result(id: u64, ok: bool, payload: &[u8]) {
+    let sender = CALLBACK_RESULT_TXS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .remove(&id);
+    if let Some(sender) = sender {
+        let message = if ok {
+            Ok(payload.to_vec())
+        } else {
+            Err(String::from_utf8_lossy(payload).into_owned())
+        };
+        let _ = sender.send(message);
+    }
+}
+
+/// Lua bridge called by the callback runner fiber: forwards the encoded result
+/// (or error) to the Rust side keyed by the callback id.
+fn callback_result_send(_lua: &Lua, (id, ok, payload): (u64, bool, LuaString)) -> mlua::Result<()> {
+    deliver_callback_result(id, ok, payload.as_bytes().as_ref());
+    Ok(())
+}
+
+/// Install the Lua callback runner in the registry (called once at module init).
+///
+/// The runner executes a registered callback inside a fresh Tarantool fiber, so
+/// the callback runs on its own Lua coroutine. A `fiber.yield()`/`box.commit()`
+/// inside the callback then yields that fiber without ever suspending an mlua
+/// frame on the shared main `lua_State` (which mlua's `StackGuard` does not
+/// allow; see the E0.4 / R8 findings). The result is MessagePack-encoded on the
+/// fiber's own coroutine and returned through the `callback_result_send` bridge.
+pub(crate) fn install_callback_runner(lua: &Lua) -> mlua::Result<()> {
+    let send = lua.create_function(callback_result_send)?;
+    let runner: Function = lua
+        .load(
+            r#"
+            local send = ...
+            local fiber = require('fiber')
+            local msgpack = require('msgpack')
+            return function(callback, request, id)
+                fiber.new(function()
+                    local ok, res = pcall(callback, request)
+                    if ok then
+                        local enc_ok, payload = pcall(msgpack.encode, res)
+                        if enc_ok then
+                            send(id, true, payload)
+                        else
+                            send(id, false, 'callback result is not msgpack-encodable: '
+                                .. tostring(payload))
+                        end
+                    else
+                        send(id, false, tostring(res))
+                    end
+                end)
+            end
+            "#,
+        )
+        .call::<(Function,)>((send,))?
+        .0;
+    lua.set_named_registry_value(CALLBACK_RUNNER_KEY, runner)?;
+    Ok(())
+}
+
 fn invoke_callback(
-    lua: &mlua::Lua,
+    lua: &Lua,
     name: String,
     payload: Vec<u8>,
     canceled: Arc<AtomicBool>,
@@ -103,7 +150,7 @@ fn invoke_callback(
 }
 
 fn invoke_callback_inner(
-    lua: &mlua::Lua,
+    lua: &Lua,
     name: String,
     payload: Vec<u8>,
     canceled: Arc<AtomicBool>,
@@ -123,50 +170,85 @@ fn invoke_callback_inner(
                 .ok_or_else(|| format!("Lua callback `{name}` timeout is too large"))
         })
         .transpose()?;
-    let control = CallbackControl {
-        name: name.clone(),
-        canceled,
-        deadline,
-    };
-    control
-        .check()
-        .map_err(|err| format!("Lua callback `{name}` failed: {err}"))?;
-
-    let thread = lua
-        .create_thread(callback)
-        .map_err(|err| format!("failed to create Lua callback `{name}` coroutine: {err}"))?;
-    let hook_control = control.clone();
-    thread
-        .set_hook(
-            HookTriggers::new().every_nth_instruction(10_000),
-            move |_, _| {
-                hook_control.check()?;
-                Ok(VmState::Continue)
-            },
-        )
-        .map_err(|err| format!("failed to configure Lua callback `{name}` coroutine: {err}"))?;
-
-    let mut lua_response: mlua::Value = thread
-        .resume(lua_request)
-        .map_err(|err| format!("Lua callback `{name}` failed: {err}"))?;
-    loop {
-        control
-            .check()
-            .map_err(|err| format!("Lua callback `{name}` failed: {err}"))?;
-        if thread.status() != LuaThreadStatus::Resumable {
-            break;
-        }
-        lua_response = thread
-            .resume(())
-            .map_err(|err| format!("Lua callback `{name}` failed: {err}"))?;
+    if canceled.load(Ordering::Acquire) || lifecycle::state() != RuntimeLifecycle::Running {
+        return Err(format!("Lua callback `{name}` was canceled"));
+    }
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err(format!("Lua callback `{name}` timed out"));
     }
 
-    let response = to_rmpv(lua, &lua_response)
-        .inspect_err(|_| metrics::observe_conversion_error("callback_response"))
-        .map_err(|err| format!("failed to convert Lua callback response: {err}"))?;
-    rmpv_to_msgpack_bytes(&response)
-        .inspect_err(|_| metrics::observe_conversion_error("callback_response"))
-        .map_err(|err| format!("failed to encode Lua callback response: {err:#}"))
+    let runner: Function = lua
+        .named_registry_value(CALLBACK_RUNNER_KEY)
+        .map_err(|_| "Lua callback runner is not initialized".to_string())?;
+
+    let id = CALLBACK_RESULT_ID.fetch_add(1, Ordering::Relaxed);
+    let (sender, receiver) = std_mpsc::channel();
+    CALLBACK_RESULT_TXS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .insert(id, sender);
+
+    // Spawn the callback fiber. This only schedules the fiber (no yield), so
+    // the mlua frame here stays short.
+    runner
+        .call::<()>((callback, lua_request, id))
+        .map_err(|err| format!("failed to spawn Lua callback `{name}`: {err}"))?;
+
+    // Wait for the callback fiber, yielding cooperatively outside any mlua
+    // frame (the same coio_call idiom as the worker result receiver).
+    match recv_callback_result(Arc::new(receiver), &canceled, deadline) {
+        Ok(result) => Ok(result),
+        Err(err) => {
+            // Drop our side of the channel; a still-running callback fiber will
+            // find no receiver for its id and its result is discarded.
+            CALLBACK_RESULT_TXS
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .remove(&id);
+            Err(err)
+        }
+    }
+}
+
+/// Cooperatively receive a callback result, honoring cancellation and deadline.
+fn recv_callback_result(
+    receiver: Arc<std_mpsc::Receiver<Result<Vec<u8>, String>>>,
+    canceled: &AtomicBool,
+    deadline: Option<Instant>,
+) -> Result<Vec<u8>, String> {
+    loop {
+        if canceled.load(Ordering::Acquire) || lifecycle::state() != RuntimeLifecycle::Running {
+            return Err("Lua callback was canceled".to_string());
+        }
+        let now = Instant::now();
+        if deadline.is_some_and(|deadline| now >= deadline) {
+            return Err("Lua callback timed out".to_string());
+        }
+        let timeout = deadline
+            .map(|deadline| deadline.saturating_duration_since(now).min(CALLBACK_POLL))
+            .unwrap_or(CALLBACK_POLL);
+
+        let mut received: Option<Result<Vec<u8>, String>> = None;
+        let mut disconnected = false;
+        let rx = Arc::clone(&receiver);
+        coio_call(
+            &mut |rx: Box<Arc<std_mpsc::Receiver<Result<Vec<u8>, String>>>>| {
+                match rx.recv_timeout(timeout) {
+                    Ok(message) => received = Some(message),
+                    Err(std_mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std_mpsc::RecvTimeoutError::Disconnected) => disconnected = true,
+                }
+                0
+            },
+            rx,
+        );
+        if let Some(message) = received {
+            return message;
+        }
+        if disconnected {
+            return Err("Lua callback fiber did not deliver a result".to_string());
+        }
+    }
 }
 
 impl lua_callback::Host for SyncWasmStates {
