@@ -493,12 +493,12 @@ pub fn tt_wasm_interpreter_call(
     result_rx.recv()
 }
 
-pub(crate) fn tt_wasm_interpreter_call_export_with_ownership(
+pub(crate) fn start_wasm_interpreter_call_export_with_ownership(
     entry: &Arc<SharedInterpreterEntry>,
     interface: Option<String>,
     func: String,
     args: Vec<RmpvValue>,
-) -> Result<SessionCallResult> {
+) -> Result<WorkerResultReceiver<SessionCallResult>> {
     lifecycle::ensure_running()?;
     let caller_session_id = current_session_id();
     let call_chain = entry.ensure_not_reentrant()?;
@@ -512,7 +512,7 @@ pub(crate) fn tt_wasm_interpreter_call_export_with_ownership(
             result_tx,
         ))
         .map_err(|_| anyhow!("interpreter `{}` is closed", entry.path_key))?;
-    result_rx.recv()
+    Ok(result_rx)
 }
 
 pub(crate) fn tt_wasm_interpreter_drop_resource(

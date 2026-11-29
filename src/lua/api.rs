@@ -16,10 +16,10 @@ use crate::runtime::metrics::TimingSnapshot;
 use crate::runtime::tarantool_wasm::resources::SessionCallResult;
 use crate::runtime::tarantool_wasm::{
     debug_assert_tx_thread, start_wasm_call_function, start_wasm_call_functions,
-    start_wasm_session_call_function_with_ownership,
+    start_wasm_instance_call_function_with_ownership, start_wasm_session_call_function_with_ownership,
     start_wasm_session_call_functions_with_ownership, tt_wasm_bind_instance, tt_wasm_close_session,
-    tt_wasm_drop_module, tt_wasm_export_names, tt_wasm_instance_call_function_with_ownership,
-    tt_wasm_interpreter_call, tt_wasm_interpreter_exec, tt_wasm_interpreter_key,
+    tt_wasm_drop_module, tt_wasm_export_names, tt_wasm_interpreter_call, tt_wasm_interpreter_exec,
+    tt_wasm_interpreter_key,
     tt_wasm_load_module, tt_wasm_open_session, tt_wasm_pipe_spawn, tt_wasm_precompile_component,
     tt_wasm_run_module, tt_wasm_stats, PipeStream, WasmCallHandle, WasmInstanceTarget,
     WasmPipeProcess, WasmRunHandle, WorkerResultReceiver, DEFAULT_PIPE_CAPACITY, MAX_PIPE_CAPACITY,
@@ -1008,22 +1008,61 @@ fn create_bound_export(
     interface: Option<String>,
     func: String,
 ) -> LuaResult<LuaFunction> {
-    lua.create_function(move |lua, args: LuaMultiValue| {
+    // `raw_start` lowers the arguments and starts the call, returning a handle
+    // immediately (no yield). The actual wait happens in the Lua wrapper below,
+    // where `fiber.yield` runs outside any mlua frame. Doing the previous
+    // synchronous `recv()` (a coio_call yield) inside this mlua closure left a
+    // StackGuard held across the yield and corrupted concurrent calls (see the
+    // E0.4 / "concurrent-call corruption" finding).
+    let raw_start = lua.create_function(move |lua, args: LuaMultiValue| {
         let mut used = Vec::new();
         let rmp_args = args
             .iter()
             .map(|value| to_rmpv_with_instance_tracking(lua, value, instance.as_ref(), &mut used))
             .collect::<Result<Vec<_>, _>>()?;
-        let result = tt_wasm_instance_call_function_with_ownership(
+        let receiver = start_wasm_instance_call_function_with_ownership(
             instance.target(),
             interface.clone(),
             func.clone(),
             rmp_args,
         )
         .map_err(mlua::Error::external)?;
-        mark_consumed(&used, &result.consumed);
-        from_rmpv_with_instance(lua, &result.value, Arc::clone(&instance))
-    })
+        Ok(LuaSessionCallHandle(Mutex::new(LuaSessionCallState {
+            receiver: Some(receiver),
+            instance: Arc::clone(&instance),
+            used,
+        })))
+    });
+
+    lua.load(
+        r#"
+        local raw_start = ...
+        local fiber = require('fiber')
+
+        local function finish_in_background(handle)
+            fiber.create(function()
+                while not handle:ready() do
+                    fiber.yield()
+                end
+                pcall(handle.take, handle)
+            end)
+        end
+
+        return function(...)
+            local handle = raw_start(...)
+            while not handle:ready() do
+                local ok, err = pcall(fiber.yield)
+                if not ok then
+                    handle:unsubscribe()
+                    finish_in_background(handle)
+                    error(err, 0)
+                end
+            end
+            return handle:take()
+        end
+        "#,
+    )
+    .call((raw_start,))
 }
 
 fn resource_member(func: &str) -> Option<(&str, &str)> {

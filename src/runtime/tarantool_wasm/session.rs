@@ -298,26 +298,33 @@ pub(crate) fn tt_wasm_bind_instance(module_uid: String) -> Result<WasmInstanceTa
     }
 }
 
+pub(crate) fn start_wasm_instance_call_function_with_ownership(
+    target: &WasmInstanceTarget,
+    interface: Option<String>,
+    func: String,
+    args: Vec<RmpvValue>,
+) -> Result<WorkerResultReceiver<SessionCallResult>> {
+    target.ensure_not_reentrant()?;
+    match target {
+        WasmInstanceTarget::Session(session_handle) => start_wasm_session_call_function_with_ownership(
+            session_handle.clone(),
+            interface,
+            func,
+            args,
+        ),
+        WasmInstanceTarget::Interpreter(entry) => {
+            start_wasm_interpreter_call_export_with_ownership(entry, interface, func, args)
+        }
+    }
+}
+
 pub(crate) fn tt_wasm_instance_call_function_with_ownership(
     target: &WasmInstanceTarget,
     interface: Option<String>,
     func: String,
     args: Vec<RmpvValue>,
 ) -> Result<SessionCallResult> {
-    target.ensure_not_reentrant()?;
-    match target {
-        WasmInstanceTarget::Session(session_handle) => {
-            tt_wasm_session_call_function_with_ownership(
-                session_handle.clone(),
-                interface,
-                func,
-                args,
-            )
-        }
-        WasmInstanceTarget::Interpreter(entry) => {
-            tt_wasm_interpreter_call_export_with_ownership(entry, interface, func, args)
-        }
-    }
+    start_wasm_instance_call_function_with_ownership(target, interface, func, args)?.recv()
 }
 
 pub(crate) fn tt_wasm_instance_drop_resource(target: &WasmInstanceTarget, id: u64) -> Result<()> {

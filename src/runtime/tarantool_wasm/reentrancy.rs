@@ -1,13 +1,13 @@
 use super::*;
 
-pub(super) type CallChain = Vec<ThreadId>;
+pub(crate) type CallChain = Vec<ThreadId>;
 
 lazy_static! {
     static ref ACTIVE_CALL_CHAINS: Mutex<HashMap<fiber::FiberId, CallChain>> =
         Mutex::new(HashMap::new());
 }
 
-pub(super) fn current_call_chain() -> CallChain {
+pub(crate) fn current_call_chain() -> CallChain {
     debug_assert_tx_thread();
     let fiber_id = fiber::id();
     let chain = ACTIVE_CALL_CHAINS

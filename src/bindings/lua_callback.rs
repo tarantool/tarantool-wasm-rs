@@ -12,7 +12,9 @@ use crate::bindings::LuaCallbackHandler;
 use crate::runtime::convert::{from_rmpv, msgpack_bytes_to_rmpv};
 use crate::runtime::lifecycle::{self, RuntimeLifecycle};
 use crate::runtime::metrics;
-use crate::runtime::tarantool_wasm::SyncWasmStates;
+use crate::runtime::tarantool_wasm::{
+    current_call_chain, install_call_chain, ActiveCallChainGuard, CallChain, SyncWasmStates,
+};
 use lazy_static::lazy_static;
 use mlua::{Function, Lua, LuaString};
 use tarantool::coio::coio_call;
@@ -30,6 +32,16 @@ lazy_static! {
     static ref CALLBACK_RESULT_TXS: StdMutex<
         HashMap<u64, std_mpsc::Sender<Result<Vec<u8>, String>>>,
     > = StdMutex::new(HashMap::new());
+
+    /// Maps an in-flight callback id to its cancellation flag, so the Lua
+    /// timeout/cancellation hook can observe guest abandonment.
+    static ref CALLBACK_CANCELED: StdMutex<HashMap<u64, Arc<AtomicBool>>> =
+        StdMutex::new(HashMap::new());
+
+    /// Maps an in-flight callback id to the guest call chain it must carry, so
+    /// a reentrant guest call from the callback fiber is still detected.
+    static ref CALLBACK_CHAINS: StdMutex<HashMap<u64, CallChain>> =
+        StdMutex::new(HashMap::new());
 }
 
 static CALLBACK_RESULT_ID: AtomicU64 = AtomicU64::new(1);
@@ -51,7 +63,7 @@ impl Drop for CallbackCancellation {
 fn callback_registration(
     lua: &Lua,
     name: &str,
-) -> Result<(Function, Option<Duration>), String> {
+) -> Result<(Function, Option<u64>), String> {
     let key = callback_registry_key(name);
     let registration: mlua::Value = lua
         .named_registry_value(&key)
@@ -67,7 +79,7 @@ fn callback_registration(
             let timeout_ms: Option<u64> = registration
                 .get("timeout_ms")
                 .map_err(|err| format!("invalid Lua callback `{name}` timeout: {err}"))?;
-            Ok((callback, timeout_ms.map(Duration::from_millis)))
+            Ok((callback, timeout_ms))
         }
         _ => Err(format!("Lua callback `{name}` is not registered")),
     }
@@ -77,6 +89,14 @@ fn callback_registration(
 /// fiber) to the Rust channel that is waiting for it.
 fn deliver_callback_result(id: u64, ok: bool, payload: &[u8]) {
     let sender = CALLBACK_RESULT_TXS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .remove(&id);
+    CALLBACK_CANCELED
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .remove(&id);
+    CALLBACK_CHAINS
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .remove(&id);
@@ -97,27 +117,105 @@ fn callback_result_send(_lua: &Lua, (id, ok, payload): (u64, bool, LuaString)) -
     Ok(())
 }
 
+/// Lua bridge for the callback timeout/cancellation hook: reports whether the
+/// guest has abandoned the callback (its call future was dropped).
+fn callback_is_canceled(_lua: &Lua, id: u64) -> mlua::Result<bool> {
+    let canceled = CALLBACK_CANCELED
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(&id)
+        .map(|flag| flag.load(Ordering::Acquire))
+        .unwrap_or(true);
+    Ok(canceled || lifecycle::state() != RuntimeLifecycle::Running)
+}
+
+/// RAII wrapper that keeps a reentrancy call-chain guard alive on the callback
+/// fiber for the duration of the callback. Dropping it (when the fiber exits)
+/// removes the chain from the active-chain registry. The inner value is never
+/// read; it exists only for its `Drop` side effect.
+struct LuaChainGuard(#[allow(dead_code)] Option<ActiveCallChainGuard>);
+
+impl mlua::UserData for LuaChainGuard {}
+
+/// Lua bridge: installs the callback's captured guest call chain on the current
+/// (callback) fiber so a reentrant guest call from the callback is rejected.
+fn callback_install_chain(lua: &Lua, id: u64) -> mlua::Result<LuaChainGuard> {
+    let chain = CALLBACK_CHAINS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .remove(&id)
+        .unwrap_or_default();
+    let _ = lua;
+    Ok(LuaChainGuard(Some(install_call_chain(chain))))
+}
+
 /// Install the Lua callback runner in the registry (called once at module init).
 ///
 /// The runner executes a registered callback inside a fresh Tarantool fiber, so
 /// the callback runs on its own Lua coroutine. A `fiber.yield()`/`box.commit()`
 /// inside the callback then yields that fiber without ever suspending an mlua
 /// frame on the shared main `lua_State` (which mlua's `StackGuard` does not
-/// allow; see the E0.4 / R8 findings). The result is MessagePack-encoded on the
-/// fiber's own coroutine and returned through the `callback_result_send` bridge.
+/// allow; see the E0.4 / R8 findings). The callback is still run as a Lua
+/// coroutine and resumed to completion (so `coroutine.yield` works), and a
+/// `debug.sethook` count hook interrupts busy loops for the timeout. The result
+/// is MessagePack-encoded on the fiber's own coroutine and returned through the
+/// `callback_result_send` bridge.
 pub(crate) fn install_callback_runner(lua: &Lua) -> mlua::Result<()> {
     let send = lua.create_function(callback_result_send)?;
+    let is_canceled = lua.create_function(callback_is_canceled)?;
+    let install_chain = lua.create_function(callback_install_chain)?;
     let runner: Function = lua
         .load(
             r#"
-            local send = ...
+            local send, is_canceled, install_chain = ...
             local fiber = require('fiber')
+            local clock = require('clock')
             local msgpack = require('msgpack')
-            return function(callback, request, id)
+            return function(callback, request, id, timeout_ms)
                 fiber.new(function()
-                    local ok, res = pcall(callback, request)
+                    local ok, result = pcall(function()
+                        -- Carry the guest call chain onto this fiber so a
+                        -- reentrant guest call is still rejected.
+                        local chain_guard = install_chain(id)
+                        local deadline = timeout_ms
+                            and (clock.monotonic() + timeout_ms / 1000)
+                            or nil
+                        local co = coroutine.create(function()
+                            return callback(request)
+                        end)
+                        local function check()
+                            if coroutine.running() ~= co then
+                                -- LuaJIT's count hook is VM-global and fires on
+                                -- whatever coroutine is running, not only `co`.
+                                -- Ignore (and clear) it when it fires elsewhere.
+                                debug.sethook()
+                                return
+                            end
+                            if is_canceled(id) then
+                                error('Lua callback was canceled', 0)
+                            end
+                            if deadline and clock.monotonic() >= deadline then
+                                error('Lua callback timed out', 0)
+                            end
+                        end
+                        local run_ok, run_res = pcall(function()
+                            if deadline then
+                                debug.sethook(co, check, '', 10000)
+                            end
+                            local rok, res = coroutine.resume(co)
+                            while coroutine.status(co) == 'suspended' do
+                                check()
+                                rok, res = coroutine.resume(co)
+                            end
+                            if not rok then error(res, 0) end
+                            return res
+                        end)
+                        debug.sethook(co)
+                        if not run_ok then error(run_res, 0) end
+                        return run_res
+                    end)
                     if ok then
-                        local enc_ok, payload = pcall(msgpack.encode, res)
+                        local enc_ok, payload = pcall(msgpack.encode, result)
                         if enc_ok then
                             send(id, true, payload)
                         else
@@ -125,13 +223,13 @@ pub(crate) fn install_callback_runner(lua: &Lua) -> mlua::Result<()> {
                                 .. tostring(payload))
                         end
                     else
-                        send(id, false, tostring(res))
+                        send(id, false, tostring(result))
                     end
                 end)
             end
             "#,
         )
-        .call::<(Function,)>((send,))?
+        .call::<(Function,)>((send, is_canceled, install_chain))?
         .0;
     lua.set_named_registry_value(CALLBACK_RUNNER_KEY, runner)?;
     Ok(())
@@ -163,13 +261,11 @@ fn invoke_callback_inner(
         .inspect_err(|_| metrics::observe_conversion_error("callback_request"))
         .map_err(|err| format!("failed to convert callback payload to Lua: {err}"))?;
 
-    let deadline = timeout
-        .map(|timeout| {
-            Instant::now()
-                .checked_add(timeout)
-                .ok_or_else(|| format!("Lua callback `{name}` timeout is too large"))
-        })
-        .transpose()?;
+    let deadline = timeout.map(|timeout_ms| {
+        Instant::now()
+            .checked_add(Duration::from_millis(timeout_ms))
+            .ok_or_else(|| format!("Lua callback `{name}` timeout is too large"))
+    }).transpose()?;
     if canceled.load(Ordering::Acquire) || lifecycle::state() != RuntimeLifecycle::Running {
         return Err(format!("Lua callback `{name}` was canceled"));
     }
@@ -183,15 +279,25 @@ fn invoke_callback_inner(
 
     let id = CALLBACK_RESULT_ID.fetch_add(1, Ordering::Relaxed);
     let (sender, receiver) = std_mpsc::channel();
-    CALLBACK_RESULT_TXS
+    {
+        let mut pending = CALLBACK_RESULT_TXS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        pending.insert(id, sender);
+    }
+    CALLBACK_CANCELED
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
-        .insert(id, sender);
+        .insert(id, Arc::clone(&canceled));
+    CALLBACK_CHAINS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .insert(id, current_call_chain());
 
     // Spawn the callback fiber. This only schedules the fiber (no yield), so
     // the mlua frame here stays short.
     runner
-        .call::<()>((callback, lua_request, id))
+        .call::<()>((callback, lua_request, id, timeout))
         .map_err(|err| format!("failed to spawn Lua callback `{name}`: {err}"))?;
 
     // Wait for the callback fiber, yielding cooperatively outside any mlua
@@ -202,6 +308,14 @@ fn invoke_callback_inner(
             // Drop our side of the channel; a still-running callback fiber will
             // find no receiver for its id and its result is discarded.
             CALLBACK_RESULT_TXS
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .remove(&id);
+            CALLBACK_CANCELED
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .remove(&id);
+            CALLBACK_CHAINS
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .remove(&id);
