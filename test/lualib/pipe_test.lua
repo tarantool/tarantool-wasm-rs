@@ -142,3 +142,42 @@ g.test_is_alive_tracks_worker_before_join = function(cg)
     t.assert_not(cg.process:is_alive())
     t.assert(cg.process:join({timeout_ms = 1000}))
 end
+
+-- Concurrent spawn/write/read/close churn: overlapping sessions used to corrupt
+-- the shared Lua allocator state (a StackGuard held across a yield inside an
+-- mlua pipe method, the "concurrent-call corruption" bug class). This is the
+-- regression guard for the fix that moved blocking pipe I/O off the mlua call
+-- frame and onto dedicated workers.
+g.test_concurrent_spawn_roundtrip_is_isolated = function(cg)
+    local fibers = 8
+    local cycles = 30
+    local done = fiber.channel(fibers)
+
+    for w = 1, fibers do
+        fiber.create(function()
+            local ok, err = pcall(function()
+                for c = 1, cycles do
+                    local process = wasm.pipe.spawn(cg.module, nil, {capacity = 64})
+                    local payload = string.format('f%d-c%d-hello', w, c)
+                    t.assert(process:write(payload, {timeout_ms = 2000}))
+                    t.assert(process:close_stdin())
+                    local data, eof = process:read({max_bytes = 64, timeout_ms = 2000})
+                    t.assert_equals(data, payload)
+                    t.assert_not(eof)
+                    data, eof = process:read({max_bytes = 64, timeout_ms = 2000})
+                    t.assert_equals(data, '')
+                    t.assert(eof)
+                    t.assert(process:join({timeout_ms = 5000}))
+                    t.assert(process:close({timeout_ms = 5000}))
+                end
+            end)
+            done:put({ok, err})
+        end)
+    end
+
+    for _ = 1, fibers do
+        local result = done:get(120)
+        t.assert(result ~= nil, 'concurrent pipe worker timed out')
+        t.assert(result[1], tostring(result[2]))
+    end
+end

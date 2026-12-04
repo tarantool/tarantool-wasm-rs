@@ -53,6 +53,10 @@ pub(super) fn shutdown_runtime() -> Result<()> {
     }
     for pipe in &pipes {
         pipe.cancel();
+        // Unblock and stop the read/write workers so their `WorkerGuard`s are
+        // released and the `active_workers()` wait below can complete.
+        pipe.close_streams(true);
+        pipe.stop_workers();
     }
     while lifecycle::active_workers() != 0 {
         // A stateless worker can cross its stopping check just before shutdown

@@ -84,7 +84,7 @@ use self::{
     shutdown::shutdown_runtime,
     store::{init_store, instantiate_with_call_chain, reset_store_fuel},
     threading::spawn_tt_thread,
-    worker_pool::{StatelessExecution, StatelessWorkerPool},
+    worker_pool::{prepare_tarantool_worker_thread, StatelessExecution, StatelessWorkerPool},
 };
 
 #[allow(unused_imports)]
@@ -105,7 +105,10 @@ pub(crate) use self::{
         start_wasm_call_function, start_wasm_call_functions, WasmCallHandle, WasmRunHandle,
         WorkerResultReceiver,
     },
-    pipe::WasmPipeProcess,
+    pipe::{
+        start_pipe_close, start_pipe_join, start_pipe_read, start_pipe_read_any, start_pipe_write,
+        WasmPipeProcess,
+    },
     reentrancy::{install_call_chain, CallChain},
     session::{
         start_wasm_instance_call, start_wasm_session_call_functions_with_ownership,

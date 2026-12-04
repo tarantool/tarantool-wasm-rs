@@ -345,7 +345,7 @@ fn run_worker(
     Ok(())
 }
 
-fn prepare_tarantool_worker_thread() -> Result<()> {
+pub(super) fn prepare_tarantool_worker_thread() -> Result<()> {
     let rust_signal_stack = current_signal_stack()?;
 
     // Initialize Tarantool's on-demand cord before its thread-local txpipe so

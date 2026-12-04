@@ -67,6 +67,13 @@ impl<T> WasmCallHandle<T> {
 pub(super) struct WorkerCompletion {
     finished: AtomicBool,
     waiter: Mutex<Option<fiber::FiberId>>,
+    // Set whenever a TX-side poller (`ready_or_subscribe`/`is_ready`/
+    // `unsubscribe_current`) has itself observed completion (or stopped
+    // waiting) *without* going through the `finish()`-dispatched wakeup
+    // below. See the long comment on `finish()` for why this is needed: it
+    // is what lets the wakeup closure, when it eventually runs on TX, tell
+    // a now-stale wakeup apart from one that is still actually needed.
+    wakeup_not_needed: AtomicBool,
 }
 
 impl WorkerCompletion {
@@ -74,6 +81,7 @@ impl WorkerCompletion {
         Self {
             finished: AtomicBool::new(false),
             waiter: Mutex::new(None),
+            wakeup_not_needed: AtomicBool::new(false),
         }
     }
 
@@ -81,6 +89,14 @@ impl WorkerCompletion {
         debug_assert_tx_thread();
         let mut waiter = self.waiter.lock().unwrap();
         if self.finished.load(Ordering::Acquire) {
+            // Completion was observed directly (the atomic flag is visible
+            // across threads as soon as the worker sets it, well before any
+            // `tx_push`-dispatched wakeup for it is actually delivered). Any
+            // earlier subscription is now moot -- clear it, and tell a
+            // (possibly already in-flight) wakeup closure that it must not
+            // fire. See `finish()`.
+            *waiter = None;
+            self.wakeup_not_needed.store(true, Ordering::Release);
             return Ok(true);
         }
         let current = fiber::id();
@@ -92,12 +108,84 @@ impl WorkerCompletion {
         Ok(false)
     }
 
-    fn finish(&self) {
+    /// Record that a TX-side poller observed completion directly, so a
+    /// still-queued `finish()` wakeup must not fire. See `finish()`.
+    fn mark_observed(&self) {
+        *self.waiter.lock().unwrap() = None;
+        self.wakeup_not_needed.store(true, Ordering::Release);
+    }
+
+    fn is_finished(&self) -> bool {
+        let finished = self.finished.load(Ordering::Acquire);
+        if finished {
+            self.mark_observed();
+        }
+        finished
+    }
+
+    /// Drop the current fiber's subscription (it stops waiting, e.g. it was
+    /// cancelled and hands the wait to a background fiber). Also retires a
+    /// still-queued `finish()` wakeup so it cannot hit whatever the fiber
+    /// blocks on next.
+    fn unsubscribe_current(&self) -> Result<()> {
+        debug_assert_tx_thread();
+        let mut waiter = self.waiter.lock().unwrap();
+        let current = fiber::id();
+        match *waiter {
+            Some(existing) if existing == current => *waiter = None,
+            None => {}
+            Some(_) => return Err(anyhow!("worker result is awaited by another fiber")),
+        }
+        self.wakeup_not_needed.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    // `finish()` runs on the worker thread (never TX) when the result is
+    // ready. It hands a `fiber::wakeup(waiter)` call to TX via
+    // `tnt_tx_push`/`tnt_tx_flush` (see `run_on_tx_detached`), which is the
+    // *only* way to safely touch fiber state from a foreign thread.
+    //
+    // That hand-off is asynchronous: the pushed closure is only actually
+    // executed on TX some time later, whenever Tarantool's cbus gets around
+    // to it. Meanwhile, `finished` (a plain atomic, visible cross-thread
+    // immediately) can -- and in practice routinely does, whenever the
+    // waiting fiber is rescheduled for any *other* reason in the meantime,
+    // e.g. `fiber.yield()`'s poll loop in the Lua wrapper simply getting a
+    // turn -- already be observed directly by `ready_or_subscribe()` on TX,
+    // which returns `Ok(true)` and lets the caller move on *before* the
+    // pushed wakeup is delivered.
+    //
+    // If that happens, the wakeup closure is still queued and will still
+    // run eventually, calling `fiber::wakeup(waiter)` on a `FiberId` that no
+    // longer means anything to the operation it was created for: the
+    // waiting fiber has already moved on, quite possibly into a *different*
+    // blocking wait (e.g. another `coio_task_execute`, such as
+    // `socket.tcp_server`'s internal `getaddrinfo`). `fiber_wakeup` does not
+    // know or care *why* a fiber is parked -- it just makes the scheduler
+    // run it again -- so that unrelated wait is spuriously interrupted:
+    // `coio_task_execute` (`tarantool/src/lib/core/coio_task.c`) treats any
+    // return from `fiber_yield_timeout` whose task is not yet `complete` as
+    // a hard timeout, with no distinction from a genuine deadline. This is
+    // exactly the "cannot listen ... timed out" failure this comment is
+    // attached to the fix for.
+    //
+    // The fix: every TX-side path that observes completion directly
+    // (`ready_or_subscribe()`'s fast path, `is_ready()` via `recv_ready()`)
+    // or stops waiting (`unsubscribe_current()`) sets `wakeup_not_needed`.
+    // The wakeup closure
+    // below checks it *at the point it actually runs on TX* -- which is
+    // synchronized with Lua's own polling for free, since both run
+    // cooperatively on the same TX fiber scheduler -- and only calls
+    // `fiber::wakeup` if nothing has already made it moot.
+    fn finish(self: &Arc<Self>) {
         self.finished.store(true, Ordering::Release);
         let waiter = self.waiter.lock().unwrap().take();
         if let Some(waiter) = waiter {
+            let this = Arc::clone(self);
             run_on_tx_detached(move || {
-                let _ = fiber::wakeup(waiter);
+                if !this.wakeup_not_needed.load(Ordering::Acquire) {
+                    let _ = fiber::wakeup(waiter);
+                }
             });
         }
     }
@@ -165,8 +253,16 @@ impl<T> WorkerResultReceiver<T> {
         self.completion.ready_or_subscribe()
     }
 
+    pub(crate) fn unsubscribe_current(&self) -> Result<()> {
+        self.completion.unsubscribe_current()
+    }
+
+    /// Whether the result is available. Observing `true` here also retires
+    /// any still-queued `finish()` wakeup (see `WorkerCompletion::finish`):
+    /// the only caller is `recv_ready`, which consumes the receiver, so no
+    /// fiber can still be waiting for that wakeup.
     pub(crate) fn is_ready(&self) -> bool {
-        self.completion.finished.load(Ordering::Acquire)
+        self.completion.is_finished()
     }
 
     pub(crate) fn recv_ready(self) -> Result<T> {

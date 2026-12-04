@@ -16,6 +16,7 @@ use crate::runtime::metrics::TimingSnapshot;
 use crate::runtime::tarantool_wasm::resources::SessionCallResult;
 use crate::runtime::tarantool_wasm::{
     debug_assert_tx_thread, start_wasm_call_function, start_wasm_call_functions,
+    start_pipe_close, start_pipe_join, start_pipe_read, start_pipe_read_any, start_pipe_write,
     start_wasm_instance_call, start_wasm_session_call_functions_with_ownership,
     tt_wasm_bind_instance, tt_wasm_close_session, tt_wasm_drop_module, tt_wasm_export_names,
     tt_wasm_interpreter_call, tt_wasm_interpreter_exec, tt_wasm_interpreter_key,
@@ -182,36 +183,135 @@ fn pipe_max_bytes(options: Option<&LuaTable>) -> LuaResult<usize> {
     Ok(max_bytes)
 }
 
-fn pipe_coio<T, F>(operation: F) -> Result<T>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T> + Send + 'static,
-{
-    debug_assert_tx_thread();
-    let mut result = Err(anyhow::anyhow!("pipe operation did not complete"));
-    tarantool::coio::coio_call(
-        &mut |operation: Box<F>| {
-            result = operation();
-            0
-        },
-        operation,
-    );
-    result
+// --- Pipe call handles: the async-completion side of the pipe methods. ---
+//
+// Each `raw_*` method on `LuaPipeProcess` starts a pipe operation on a
+// dedicated, long-lived OS thread (`pipe.rs`'s write/read/control workers,
+// one of each per pipe, kept alive for the pipe's whole lifetime -- see the
+// comment on `start_pipe_write` in `pipe.rs`) and returns one of these
+// handles immediately, without yielding, so the blocking pipe I/O never
+// happens inside an mlua call frame (the bug this whole thing replaces:
+// `coio_call` inside an `add_method` closure holds mlua's `StackGuard`
+// across the yield, corrupting the shared Lua allocator state when another
+// session's mlua call runs concurrently).
+//
+// Completion is signalled exactly like `LuaSessionCallHandle`/
+// `LuaSessionBatchHandle`: `ready_or_subscribe()` either observes completion
+// or subscribes the current fiber, and the worker wakes it via
+// `WorkerCompletion::finish` -> `run_on_tx_detached` -> `tnt_tx_push`/
+// `tnt_tx_flush`. An earlier version of this code avoided that wakeup
+// (polling `is_finished()` in a `fiber.sleep` loop instead) because a
+// *different* bug made it look like `tnt_tx_flush` itself was unsafe from
+// these worker threads: the write/read workers call `tnt_tx_flush` only
+// through `WorkerCompletion::finish`, and `join`/`close` used to run on a
+// brand-new, short-lived thread per call. Each such thread's first
+// `tnt_tx_push`/`tnt_tx_flush` call lazily creates a Tarantool "cord" for
+// that OS thread (`cord_on_demand()`), which silently replaces whatever
+// `sigaltstack` was installed on the thread with Tarantool's own, with no
+// save/restore of the previous one (`cord_create` -> `signal_stack_init()`
+// in `tarantool/src/lib/core/fiber.c`) -- safe for the long-lived stateless
+// pool workers (which call `prepare_tarantool_worker_thread` once at
+// start-up to do this swap in a controlled spot), unsafe when repeated on
+// many short-lived threads under load. The real fix is in `pipe.rs`: give
+// `join`/`close` a persistent worker thread too (so the swap happens once,
+// not per call), matching how Tarantool's own iproto net threads keep one
+// `cpipe` for the thread's whole lifetime instead of recreating it per
+// request. With that fix, the event-driven wakeup used here is exactly as
+// safe as the one `LuaSessionCallHandle` already relies on.
+
+macro_rules! pipe_poll_methods {
+    ($methods:expr) => {
+        $methods.add_method("ready", |_, this, ()| {
+            this.0
+                .lock()
+                .map_err(|_| LuaError::runtime("pipe call state lock poisoned"))?
+                .as_ref()
+                .ok_or_else(|| LuaError::runtime("pipe call result already taken"))?
+                .ready_or_subscribe()
+                .map_err(LuaError::runtime)
+        });
+        $methods.add_method("unsubscribe", |_, this, ()| {
+            this.0
+                .lock()
+                .map_err(|_| LuaError::runtime("pipe call state lock poisoned"))?
+                .as_ref()
+                .ok_or_else(|| LuaError::runtime("pipe call result already taken"))?
+                .unsubscribe_current()
+                .map_err(LuaError::runtime)
+        });
+    };
+}
+
+struct PipeUnitHandle(Mutex<Option<WorkerResultReceiver<()>>>);
+
+impl LuaUserData for PipeUnitHandle {
+    fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
+        pipe_poll_methods!(methods);
+        methods.add_method("take", |_, this, ()| {
+            let receiver = this
+                .0
+                .lock()
+                .map_err(|_| LuaError::runtime("pipe call state lock poisoned"))?
+                .take()
+                .ok_or_else(|| LuaError::runtime("pipe call result already taken"))?;
+            receiver.recv_ready().map_err(mlua::Error::external)?;
+            Ok(true)
+        });
+    }
+}
+
+struct PipeReadHandle(Mutex<Option<WorkerResultReceiver<(Vec<u8>, bool)>>>);
+
+impl LuaUserData for PipeReadHandle {
+    fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
+        pipe_poll_methods!(methods);
+        methods.add_method("take", |lua, this, ()| {
+            let receiver = this
+                .0
+                .lock()
+                .map_err(|_| LuaError::runtime("pipe call state lock poisoned"))?
+                .take()
+                .ok_or_else(|| LuaError::runtime("pipe call result already taken"))?;
+            let (data, eof) = receiver.recv_ready().map_err(mlua::Error::external)?;
+            Ok((lua.create_string(&data)?, eof))
+        });
+    }
+}
+
+struct PipeReadAnyHandle(Mutex<Option<WorkerResultReceiver<(Option<PipeStream>, Vec<u8>, bool)>>>);
+
+impl LuaUserData for PipeReadAnyHandle {
+    fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
+        pipe_poll_methods!(methods);
+        methods.add_method("take", |lua, this, ()| {
+            let receiver = this
+                .0
+                .lock()
+                .map_err(|_| LuaError::runtime("pipe call state lock poisoned"))?
+                .take()
+                .ok_or_else(|| LuaError::runtime("pipe call result already taken"))?;
+            let (stream, data, eof) = receiver.recv_ready().map_err(mlua::Error::external)?;
+            let stream = stream.map(|stream| match stream {
+                PipeStream::Stdout => "stdout",
+                PipeStream::Stderr => "stderr",
+            });
+            Ok((stream, lua.create_string(&data)?, eof))
+        });
+    }
 }
 
 impl LuaUserData for LuaPipeProcess {
     fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
         methods.add_method(
-            "write",
+            "raw_write",
             |_, this, (data, options): (LuaString, Option<LuaTable>)| {
                 let timeout = pipe_timeout(options.as_ref())?;
-                let process = this.0.clone();
-                let data = data.as_bytes().to_vec();
-                pipe_coio(move || process.write(data, timeout)).map_err(LuaError::runtime)?;
-                Ok(true)
+                start_pipe_write(&this.0, data.as_bytes().to_vec(), timeout)
+                    .map(|receiver| PipeUnitHandle(Mutex::new(Some(receiver))))
+                    .map_err(LuaError::runtime)
             },
         );
-        methods.add_method("read", |lua, this, options: Option<LuaTable>| {
+        methods.add_method("raw_read", |_, this, options: Option<LuaTable>| {
             let stream = match options
                 .as_ref()
                 .map(|options| options.get::<Option<String>>("stream"))
@@ -227,22 +327,16 @@ impl LuaUserData for LuaPipeProcess {
             };
             let max_bytes = pipe_max_bytes(options.as_ref())?;
             let timeout = pipe_timeout(options.as_ref())?;
-            let process = this.0.clone();
-            let (data, eof) = pipe_coio(move || process.read(stream, max_bytes, timeout))
-                .map_err(LuaError::runtime)?;
-            Ok((lua.create_string(&data)?, eof))
+            start_pipe_read(&this.0, stream, max_bytes, timeout)
+                .map(|receiver| PipeReadHandle(Mutex::new(Some(receiver))))
+                .map_err(LuaError::runtime)
         });
-        methods.add_method("read_any", |lua, this, options: Option<LuaTable>| {
+        methods.add_method("raw_read_any", |_, this, options: Option<LuaTable>| {
             let max_bytes = pipe_max_bytes(options.as_ref())?;
             let timeout = pipe_timeout(options.as_ref())?;
-            let process = this.0.clone();
-            let (stream, data, eof) = pipe_coio(move || process.read_any(max_bytes, timeout))
-                .map_err(LuaError::runtime)?;
-            let stream = stream.map(|stream| match stream {
-                PipeStream::Stdout => "stdout",
-                PipeStream::Stderr => "stderr",
-            });
-            Ok((stream, lua.create_string(&data)?, eof))
+            start_pipe_read_any(&this.0, max_bytes, timeout)
+                .map(|receiver| PipeReadAnyHandle(Mutex::new(Some(receiver))))
+                .map_err(LuaError::runtime)
         });
         methods.add_method("close_stdin", |_, this, ()| {
             this.0.close_stdin();
@@ -252,20 +346,67 @@ impl LuaUserData for LuaPipeProcess {
             this.0.cancel();
             Ok(true)
         });
-        methods.add_method("join", |_, this, options: Option<LuaTable>| {
+        methods.add_method("raw_join", |_, this, options: Option<LuaTable>| {
             let timeout = pipe_timeout(options.as_ref())?;
-            let process = this.0.clone();
-            pipe_coio(move || process.join(timeout)).map_err(LuaError::runtime)?;
-            Ok(true)
+            start_pipe_join(&this.0, timeout)
+                .map(|receiver| PipeUnitHandle(Mutex::new(Some(receiver))))
+                .map_err(LuaError::runtime)
         });
-        methods.add_method("close", |_, this, options: Option<LuaTable>| {
+        methods.add_method("raw_close", |_, this, options: Option<LuaTable>| {
             let timeout = pipe_timeout(options.as_ref())?;
-            let process = this.0.clone();
-            pipe_coio(move || process.close(timeout)).map_err(LuaError::runtime)?;
-            Ok(true)
+            start_pipe_close(&this.0, timeout)
+                .map(|receiver| PipeUnitHandle(Mutex::new(Some(receiver))))
+                .map_err(LuaError::runtime)
         });
         methods.add_method("is_alive", |_, this, ()| Ok(this.0.is_alive()));
     }
+}
+
+const PIPE_WRAP_SRC: &str = r#"
+local raw = ...
+local fiber = require('fiber')
+
+local function finish_in_background(handle)
+    fiber.create(function()
+        while not handle:ready() do
+            fiber.yield()
+        end
+        pcall(handle.take, handle)
+    end)
+end
+
+local function await(handle)
+    while not handle:ready() do
+        local ok, err = pcall(fiber.yield)
+        if not ok then
+            handle:unsubscribe()
+            finish_in_background(handle)
+            error(err, 0)
+        end
+    end
+    return handle:take()
+end
+
+local function wrap(method)
+    return function(_, ...)
+        return await(raw[method](raw, ...))
+    end
+end
+
+return {
+    write = wrap('raw_write'),
+    read = wrap('raw_read'),
+    read_any = wrap('raw_read_any'),
+    join = wrap('raw_join'),
+    close = wrap('raw_close'),
+    close_stdin = function() return raw:close_stdin() end,
+    cancel = function() return raw:cancel() end,
+    is_alive = function() return raw:is_alive() end,
+}
+"#;
+
+fn wrap_pipe_process(lua: &Lua, process: WasmPipeProcess) -> LuaResult<LuaTable> {
+    lua.load(PIPE_WRAP_SRC).call((LuaPipeProcess(process),))
 }
 
 fn timing_stats_table(lua: &Lua, timing: TimingSnapshot) -> LuaResult<LuaTable> {
@@ -441,7 +582,7 @@ fn request_run_cancel(_: &Lua, handle: LuaUserDataRef<WasmJoinHandle>) -> LuaRes
     Ok(true)
 }
 
-fn pipe_spawn(lua: &Lua, args: LuaMultiValue) -> LuaResult<LuaPipeProcess> {
+fn pipe_spawn(lua: &Lua, args: LuaMultiValue) -> LuaResult<LuaTable> {
     let mut iter = args.into_iter();
     let module_uid = parse_required_string(iter.next(), "expected module_uid as string")?;
     let cfg = match iter.next() {
@@ -483,9 +624,8 @@ fn pipe_spawn(lua: &Lua, args: LuaMultiValue) -> LuaResult<LuaPipeProcess> {
             "pipe capacity must be between 1 and {MAX_PIPE_CAPACITY} bytes"
         )));
     }
-    tt_wasm_pipe_spawn(module_uid, cfg, capacity)
-        .map(LuaPipeProcess)
-        .map_err(LuaError::runtime)
+    let process = tt_wasm_pipe_spawn(module_uid, cfg, capacity).map_err(LuaError::runtime)?;
+    wrap_pipe_process(lua, process)
 }
 
 /// Open a long-lived session for repeated calls to the same module instance.

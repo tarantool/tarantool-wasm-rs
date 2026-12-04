@@ -7,7 +7,7 @@ use std::{
         mpsc as std_mpsc, Arc, Condvar, Mutex,
     },
     task::{Context, Poll, Waker},
-    thread::JoinHandle,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -68,6 +68,37 @@ pub(crate) struct PipeControlBlock {
     stderr_reads: OperationGate,
     read_any_eof: Mutex<[bool; 2]>,
     terminal: Arc<Mutex<Option<PipeTerminalResult>>>,
+    // Stage E6: pipe I/O runs on dedicated, long-lived worker threads (one for
+    // writes, one for reads, one for join/close) so the blocking calls never
+    // park an mlua call frame (which held a StackGuard across the yield and
+    // corrupted the shared Lua allocator when sessions overlapped).
+    //
+    // These workers are kept alive for the whole lifetime of the pipe rather
+    // than spawned per call. A thread's first `tnt_tx_push`/`tnt_tx_flush`
+    // call lazily creates a Tarantool "cord" for that OS thread
+    // (`cord_on_demand()`, see `tarantool/src/lib/core/fiber.h`), which as a
+    // side effect installs Tarantool's own `sigaltstack` in place of
+    // whatever was there before (`cord_create` -> `signal_stack_init()`,
+    // `tarantool/src/lib/core/fiber.c`), with no save/restore of the previous
+    // one. A thread that is spawned fresh for a single call, used once, and
+    // torn down immediately (the previous design for join/close) pays that
+    // cord-creation and signal-stack-swap cost on every single call, and does
+    // it concurrently across many short-lived threads under load. Instead,
+    // `prepare_tarantool_worker_thread` (shared with the stateless pool
+    // workers) forces that swap to happen exactly once, in a controlled spot,
+    // right when each of these three worker threads starts -- mirroring how
+    // Tarantool's own iproto net threads (`src/box/iproto.cc`'s `net_cord_f`)
+    // establish their cord and `cpipe`s exactly once at thread start and keep
+    // them for the thread's entire life, never recreating them per request.
+    // The `write`/`read`/`control` senders are `Some` until `stop_workers`
+    // closes them; the join handles are populated right after the workers are
+    // spawned.
+    write_tx: Mutex<Option<std_mpsc::Sender<WriteCommand>>>,
+    read_tx: Mutex<Option<std_mpsc::Sender<ReadCommand>>>,
+    control_tx: Mutex<Option<std_mpsc::Sender<ControlCommand>>>,
+    write_join: Mutex<Option<JoinHandle<()>>>,
+    read_join: Mutex<Option<JoinHandle<()>>>,
+    control_join: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl PipeControlBlock {
@@ -77,6 +108,9 @@ impl PipeControlBlock {
         cancel_tx: WasmFiberCanceler,
         endpoints: PipeEndpoints,
         terminal: Arc<Mutex<Option<PipeTerminalResult>>>,
+        write_tx: std_mpsc::Sender<WriteCommand>,
+        read_tx: std_mpsc::Sender<ReadCommand>,
+        control_tx: std_mpsc::Sender<ControlCommand>,
     ) -> Arc<Self> {
         Arc::new(Self {
             pipe_id,
@@ -89,6 +123,12 @@ impl PipeControlBlock {
             stderr_reads: OperationGate::default(),
             read_any_eof: Mutex::new([false, false]),
             terminal,
+            write_tx: Mutex::new(Some(write_tx)),
+            read_tx: Mutex::new(Some(read_tx)),
+            control_tx: Mutex::new(Some(control_tx)),
+            write_join: Mutex::new(None),
+            read_join: Mutex::new(None),
+            control_join: Mutex::new(None),
         })
     }
 
@@ -172,6 +212,51 @@ impl PipeControlBlock {
         if discard {
             self.endpoints.stdout.discard_and_close();
             self.endpoints.stderr.discard_and_close();
+        }
+    }
+
+    /// Stop the write/read workers and join them. The caller must have already
+    /// closed the streams (`close_streams`) so no worker is still parked
+    /// inside a blocking read/write; otherwise this join could wait out the
+    /// worker's timeout. Dropping the senders closes the command channel, so a
+    /// worker drains any already-queued job and then exits its `recv()` loop.
+    ///
+    /// This does *not* touch the control worker: `join`/`close` run on the
+    /// control worker itself (see `start_pipe_join`/`start_pipe_close`) and
+    /// must stay callable afterwards (both are idempotent from the Lua side),
+    /// so the control worker keeps running until `stop_workers` (below) is
+    /// called from elsewhere.
+    pub(crate) fn stop_io_workers(&self) {
+        drop(self.write_tx.lock().unwrap().take());
+        drop(self.read_tx.lock().unwrap().take());
+        if let Some(handle) = self.write_join.lock().unwrap().take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.read_join.lock().unwrap().take() {
+            let _ = handle.join();
+        }
+    }
+
+    /// Stop the write/read/control workers and join them. Used when a pipe is
+    /// being abandoned (`abandon`, on `LuaPipeProcess` drop) or torn down at
+    /// runtime shutdown -- never from within `join`/`close` themselves (see
+    /// `stop_io_workers`), so this never runs on the control worker's own
+    /// thread in practice. A thread cannot `JoinHandle::join()` itself
+    /// (`pthread_join` returns `EDEADLK`), so the control branch still checks
+    /// for that case defensively and hands the handle off to a small global
+    /// reaper queue instead, joined (non-blockingly, since the thread would
+    /// be finishing anyway) the next time an unrelated pipe operation drains
+    /// it.
+    pub(crate) fn stop_workers(&self) {
+        drain_pending_control_reaps();
+        self.stop_io_workers();
+        drop(self.control_tx.lock().unwrap().take());
+        if let Some(handle) = self.control_join.lock().unwrap().take() {
+            if handle.thread().id() == thread::current().id() {
+                queue_control_worker_for_reap(handle);
+            } else {
+                let _ = handle.join();
+            }
         }
     }
 
@@ -292,7 +377,23 @@ impl WasmPipeProcess {
     pub(crate) fn join(&self, timeout: Option<Duration>) -> Result<()> {
         let result = self.control.wait_join(timeout);
         if self.control.joined_snapshot().is_some() {
+            // The guest has finished, so no more I/O is possible. Close the
+            // streams (which also unblocks a read/write worker parked in a
+            // blocking call) and stop the write/read workers before dropping
+            // the registry entry, so a pipe that is joined but never
+            // explicitly `close`d still releases its I/O worker threads.
+            //
+            // This runs *on the control worker itself* (see
+            // `start_pipe_join`), and `join`/`close` must stay callable
+            // afterwards (both are idempotent from the Lua side -- repeated
+            // calls just replay the cached terminal result), so only the
+            // write/read workers are stopped here. The control worker keeps
+            // running and is only stopped, from a different thread, when
+            // `LuaPipeProcess` itself is dropped (`abandon` -> the full
+            // `stop_workers`).
+            self.control.close_streams(true);
             runtime_state.pipes.write().unwrap().remove(&self.id());
+            self.control.stop_io_workers();
         }
         result
     }
@@ -305,6 +406,7 @@ impl WasmPipeProcess {
         };
         self.control.close_streams(true);
         runtime_state.pipes.write().unwrap().remove(&self.id());
+        self.control.stop_io_workers();
         match terminal {
             PipeTerminalResult::RuntimeError(message) => Err(anyhow!(message)),
             PipeTerminalResult::Success
@@ -320,7 +422,271 @@ impl WasmPipeProcess {
     pub(crate) fn abandon(&self) {
         self.control.close_streams(true);
         self.control.cancel();
+        self.control.stop_workers();
     }
+}
+
+// ---- Pipe operation workers (Stage E6: yield-outside-mlua-frame) ----
+//
+// `write`, `read`/`read_any` and `join`/`close` are each dispatched to their
+// own dedicated, long-lived worker thread (three per pipe, started together
+// at spawn time) instead of running inline inside an mlua call frame. In
+// every case the caller (the Lua layer) receives a `WorkerResultReceiver` and
+// awaits it by polling `ready()` in a pure-Lua `fiber.yield()` loop, so the
+// blocking I/O never parks an mlua frame with a held StackGuard.
+//
+// All three workers call `prepare_tarantool_worker_thread()` once, right at
+// start-up, before processing any command. `join`/`close` complete by sending
+// a `WorkerCompletion` wakeup to TX (`tnt_tx_push`/`tnt_tx_flush`), which
+// lazily creates a Tarantool "cord" for the calling OS thread the first time
+// it runs there (`cord_on_demand()` in `tarantool/src/lib/core/fiber.h`) and,
+// as a side effect, silently replaces whatever `sigaltstack` was installed on
+// that thread with Tarantool's own, with no save/restore of the previous one
+// (`cord_create` -> `signal_stack_init()`,
+// `tarantool/src/lib/core/fiber.c`). A thread spawned fresh for a single
+// `join`/`close` call and torn down immediately afterwards -- the previous
+// design -- pays that cord-creation/signal-stack-swap cost on every call, and
+// under concurrency pays it on many such threads at once. These workers avoid
+// that by being long-lived (one cord, one on-demand cord-creation, for the
+// whole lifetime of the pipe), the same pattern Tarantool's own iproto net
+// threads use for their `cpipe`s (`src/box/iproto.cc`'s `net_cord_f` calls
+// `cpipe_create` once at thread start and `cpipe_destroy` once at thread
+// shutdown, never per request).
+
+enum WriteCommand {
+    Write {
+        data: Vec<u8>,
+        timeout: Option<Duration>,
+        result_tx: WorkerResultSender<()>,
+    },
+}
+
+enum ReadCommand {
+    Read {
+        stream: PipeStream,
+        max_bytes: usize,
+        timeout: Option<Duration>,
+        result_tx: WorkerResultSender<(Vec<u8>, bool)>,
+    },
+    ReadAny {
+        max_bytes: usize,
+        timeout: Option<Duration>,
+        result_tx: WorkerResultSender<(Option<PipeStream>, Vec<u8>, bool)>,
+    },
+}
+
+enum ControlCommand {
+    Join {
+        timeout: Option<Duration>,
+        result_tx: WorkerResultSender<()>,
+    },
+    Close {
+        timeout: Option<Duration>,
+        result_tx: WorkerResultSender<()>,
+    },
+}
+
+fn run_write_worker(process: WasmPipeProcess, command_rx: std_mpsc::Receiver<WriteCommand>) {
+    if prepare_tarantool_worker_thread().is_err() {
+        // Could not prepare the cord/signal-stack state; fail closed rather
+        // than risk an uncontrolled cord-on-demand swap on first use. The
+        // dropped receiver makes any queued/future `start_pipe_write` call
+        // fail cleanly with "pipe write worker is stopped".
+        return;
+    }
+    while let Ok(command) = command_rx.recv() {
+        match command {
+            WriteCommand::Write {
+                data,
+                timeout,
+                result_tx,
+            } => {
+                let _ = result_tx.send(process.write(data, timeout));
+            }
+        }
+    }
+}
+
+fn run_read_worker(process: WasmPipeProcess, command_rx: std_mpsc::Receiver<ReadCommand>) {
+    if prepare_tarantool_worker_thread().is_err() {
+        return;
+    }
+    while let Ok(command) = command_rx.recv() {
+        match command {
+            ReadCommand::Read {
+                stream,
+                max_bytes,
+                timeout,
+                result_tx,
+            } => {
+                let _ = result_tx.send(process.read(stream, max_bytes, timeout));
+            }
+            ReadCommand::ReadAny {
+                max_bytes,
+                timeout,
+                result_tx,
+            } => {
+                let _ = result_tx.send(process.read_any(max_bytes, timeout));
+            }
+        }
+    }
+}
+
+fn run_control_worker(process: WasmPipeProcess, command_rx: std_mpsc::Receiver<ControlCommand>) {
+    if prepare_tarantool_worker_thread().is_err() {
+        return;
+    }
+    while let Ok(command) = command_rx.recv() {
+        match command {
+            ControlCommand::Join { timeout, result_tx } => {
+                let _ = result_tx.send(process.join(timeout));
+            }
+            ControlCommand::Close { timeout, result_tx } => {
+                let _ = result_tx.send(process.close(timeout));
+            }
+        }
+        // Once the pipe has reached a terminal (joined) state there is
+        // nothing further this worker can usefully do: every subsequent
+        // `join`/`close` call is served by the inline fast path in
+        // `start_pipe_join`/`start_pipe_close` below (the cached terminal
+        // result is cheap, synchronous, and needs no dedicated thread).
+        // Stop here instead of blocking in `recv()` forever, which would
+        // otherwise leave this thread (and its `WorkerGuard`) alive until
+        // Lua's GC gets around to collecting the `LuaPipeProcess` and
+        // calling `abandon()` -- unbounded, and in practice long enough to
+        // make `lifecycle::active_workers()` never reach 0 within
+        // Tarantool's `on_shutdown` grace period for a test (or workload)
+        // that spawns many short-lived pipes.
+        if process.control.joined_snapshot().is_some() {
+            break;
+        }
+    }
+}
+
+pub(crate) fn start_pipe_write(
+    process: &WasmPipeProcess,
+    data: Vec<u8>,
+    timeout: Option<Duration>,
+) -> Result<WorkerResultReceiver<()>> {
+    let (result_tx, result_rx) = worker_result_channel();
+    process
+        .control
+        .write_tx
+        .lock()
+        .unwrap()
+        .as_ref()
+        .ok_or_else(|| anyhow!("pipe write worker is stopped"))?
+        .send(WriteCommand::Write {
+            data,
+            timeout,
+            result_tx,
+        })
+        .map_err(|_| anyhow!("pipe write worker is stopped"))?;
+    Ok(result_rx)
+}
+
+pub(crate) fn start_pipe_read(
+    process: &WasmPipeProcess,
+    stream: PipeStream,
+    max_bytes: usize,
+    timeout: Option<Duration>,
+) -> Result<WorkerResultReceiver<(Vec<u8>, bool)>> {
+    let (result_tx, result_rx) = worker_result_channel();
+    process
+        .control
+        .read_tx
+        .lock()
+        .unwrap()
+        .as_ref()
+        .ok_or_else(|| anyhow!("pipe read worker is stopped"))?
+        .send(ReadCommand::Read {
+            stream,
+            max_bytes,
+            timeout,
+            result_tx,
+        })
+        .map_err(|_| anyhow!("pipe read worker is stopped"))?;
+    Ok(result_rx)
+}
+
+pub(crate) fn start_pipe_read_any(
+    process: &WasmPipeProcess,
+    max_bytes: usize,
+    timeout: Option<Duration>,
+) -> Result<WorkerResultReceiver<(Option<PipeStream>, Vec<u8>, bool)>> {
+    let (result_tx, result_rx) = worker_result_channel();
+    process
+        .control
+        .read_tx
+        .lock()
+        .unwrap()
+        .as_ref()
+        .ok_or_else(|| anyhow!("pipe read worker is stopped"))?
+        .send(ReadCommand::ReadAny {
+            max_bytes,
+            timeout,
+            result_tx,
+        })
+        .map_err(|_| anyhow!("pipe read worker is stopped"))?;
+    Ok(result_rx)
+}
+
+pub(crate) fn start_pipe_join(
+    process: &WasmPipeProcess,
+    timeout: Option<Duration>,
+) -> Result<WorkerResultReceiver<()>> {
+    // Fast path: already joined (either by a previous `join`/`close` call,
+    // or the control worker that reached this terminal state has since
+    // stopped itself -- see `run_control_worker`). `WasmPipeProcess::join`
+    // is cheap and non-blocking once `joined_snapshot()` is `Some` (it just
+    // replays the cached result), so there is no need to dispatch to a
+    // worker thread -- and for a pipe whose control worker has already
+    // exited, there is no longer one to dispatch to anyway.
+    if process.control.joined_snapshot().is_some() {
+        return Ok(resolved_receiver(process.join(timeout)));
+    }
+    let (result_tx, result_rx) = worker_result_channel();
+    process
+        .control
+        .control_tx
+        .lock()
+        .unwrap()
+        .as_ref()
+        .ok_or_else(|| anyhow!("pipe control worker is stopped"))?
+        .send(ControlCommand::Join { timeout, result_tx })
+        .map_err(|_| anyhow!("pipe control worker is stopped"))?;
+    Ok(result_rx)
+}
+
+pub(crate) fn start_pipe_close(
+    process: &WasmPipeProcess,
+    timeout: Option<Duration>,
+) -> Result<WorkerResultReceiver<()>> {
+    // Fast path: see `start_pipe_join` above.
+    if process.control.joined_snapshot().is_some() {
+        return Ok(resolved_receiver(process.close(timeout)));
+    }
+    let (result_tx, result_rx) = worker_result_channel();
+    process
+        .control
+        .control_tx
+        .lock()
+        .unwrap()
+        .as_ref()
+        .ok_or_else(|| anyhow!("pipe control worker is stopped"))?
+        .send(ControlCommand::Close { timeout, result_tx })
+        .map_err(|_| anyhow!("pipe control worker is stopped"))?;
+    Ok(result_rx)
+}
+
+/// Wrap an already-available result as a `WorkerResultReceiver` that is
+/// immediately ready, without dispatching to any worker thread. Used by the
+/// `start_pipe_join`/`start_pipe_close` fast paths for a pipe that has
+/// already reached a terminal state.
+fn resolved_receiver<T: Send + 'static>(result: Result<T>) -> WorkerResultReceiver<T> {
+    let (result_tx, result_rx) = worker_result_channel();
+    let _ = result_tx.send(result);
+    result_rx
 }
 
 fn deadline(timeout: Option<Duration>) -> Option<Instant> {
@@ -335,6 +701,28 @@ fn remaining(deadline: Option<Instant>) -> Result<Option<Duration>> {
                 .ok_or_else(|| anyhow!("pipe operation timed out"))
         })
         .transpose()
+}
+
+// A control worker's `JoinHandle` is handed here by `stop_workers` when it
+// detects it is being asked to join itself (see that function's doc comment).
+// Drained opportunistically from unrelated pipe operations; each `.join()`
+// call here is non-blocking in practice since the handle is only queued once
+// its thread is already on its way out.
+static PENDING_CONTROL_REAP: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+fn queue_control_worker_for_reap(handle: JoinHandle<()>) {
+    PENDING_CONTROL_REAP.lock().unwrap().push(handle);
+}
+
+fn drain_pending_control_reaps() {
+    let pending = std::mem::take(&mut *PENDING_CONTROL_REAP.lock().unwrap());
+    for handle in pending {
+        if handle.is_finished() {
+            let _ = handle.join();
+        } else {
+            PENDING_CONTROL_REAP.lock().unwrap().push(handle);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -492,7 +880,64 @@ pub fn tt_wasm_pipe_spawn(
         return Err(err);
     }
     let pipe_id = runtime_state.next_run_uid.fetch_add(1, Ordering::Relaxed);
-    let control = PipeControlBlock::new(pipe_id, handle, cancel_tx, endpoints, terminal);
+    let (write_tx, write_rx) = std_mpsc::channel();
+    let (read_tx, read_rx) = std_mpsc::channel();
+    let (control_tx, control_rx) = std_mpsc::channel();
+    let control = PipeControlBlock::new(
+        pipe_id,
+        handle,
+        cancel_tx,
+        endpoints,
+        terminal,
+        write_tx,
+        read_tx,
+        control_tx,
+    );
+
+    let write_worker = spawn_tt_thread("wasm-pipe-write".to_string(), {
+        let process = WasmPipeProcess {
+            control: Arc::clone(&control),
+        };
+        move || run_write_worker(process, write_rx)
+    });
+    let read_worker = spawn_tt_thread("wasm-pipe-read".to_string(), {
+        let process = WasmPipeProcess {
+            control: Arc::clone(&control),
+        };
+        move || run_read_worker(process, read_rx)
+    });
+    let control_worker = spawn_tt_thread("wasm-pipe-ctl".to_string(), {
+        let process = WasmPipeProcess {
+            control: Arc::clone(&control),
+        };
+        move || run_control_worker(process, control_rx)
+    });
+    match (write_worker, read_worker, control_worker) {
+        (Ok(write_worker), Ok(read_worker), Ok(control_worker)) => {
+            *control.write_join.lock().unwrap() = Some(write_worker);
+            *control.read_join.lock().unwrap() = Some(read_worker);
+            *control.control_join.lock().unwrap() = Some(control_worker);
+        }
+        (write_worker, read_worker, control_worker) => {
+            // A worker failed to start. Tear the pipe down: unblock the guest
+            // and any successfully-started worker, then join everything.
+            control.close_streams(true);
+            control.cancel();
+            if let Ok(write_worker) = write_worker {
+                *control.write_join.lock().unwrap() = Some(write_worker);
+            }
+            if let Ok(read_worker) = read_worker {
+                *control.read_join.lock().unwrap() = Some(read_worker);
+            }
+            if let Ok(control_worker) = control_worker {
+                *control.control_join.lock().unwrap() = Some(control_worker);
+            }
+            control.stop_workers();
+            let _ = control.wait_join(None);
+            return Err(anyhow!("failed to start pipe I/O workers"));
+        }
+    }
+
     runtime_state
         .pipes
         .write()
@@ -502,6 +947,7 @@ pub fn tt_wasm_pipe_spawn(
 }
 
 pub(crate) fn reap_finished_pipes() {
+    drain_pending_control_reaps();
     let entries = runtime_state
         .pipes
         .read()
@@ -1290,7 +1736,12 @@ mod tests {
         });
         let (cancel_sender, _cancel_rx) = tokio::sync::mpsc::channel(1);
         let cancel_tx = WasmFiberCanceler::for_test(cancel_sender);
-        let control = PipeControlBlock::new(1, worker, cancel_tx, endpoints, terminal);
+        let (write_tx, _write_rx) = std_mpsc::channel();
+        let (read_tx, _read_rx) = std_mpsc::channel();
+        let (control_tx, _control_rx) = std_mpsc::channel();
+        let control = PipeControlBlock::new(
+            1, worker, cancel_tx, endpoints, terminal, write_tx, read_tx, control_tx,
+        );
 
         let timeout = control
             .wait_join(Some(Duration::from_millis(1)))
