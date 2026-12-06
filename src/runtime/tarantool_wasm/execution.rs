@@ -202,6 +202,11 @@ pub(super) fn worker_result_channel<T>() -> (WorkerResultSender<T>, WorkerResult
     )
 }
 
+pub(super) struct WorkerStartup {
+    pub(super) caller_chain: CallChain,
+    pub(super) ready_tx: WorkerResultSender<()>,
+}
+
 #[derive(Clone, Debug, Hash, Eq, PartialEq)]
 pub(super) struct ExportCacheKey {
     pub(super) interface: Option<String>,

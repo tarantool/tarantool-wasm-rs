@@ -290,6 +290,10 @@ pub fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<String> {
                 let export_cache = Arc::new(ExportCache::default());
                 let (cmd_tx, cmd_rx) = std_mpsc::channel();
                 let (ready_tx, ready_rx) = worker_result_channel();
+                let startup = WorkerStartup {
+                    caller_chain: current_call_chain(),
+                    ready_tx,
+                };
 
                 let worker = spawn_tt_thread("wasm-interpreter".to_string(), {
                     let path_key_for_thread = path_key.clone();
@@ -307,7 +311,7 @@ pub fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<String> {
                             config_for_thread,
                             use_fuel,
                             export_cache_for_thread,
-                            ready_tx,
+                            startup,
                             cmd_rx,
                         )
                     }

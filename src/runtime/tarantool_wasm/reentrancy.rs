@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) type CallChain = Vec<ThreadId>;
+pub(crate) type CallChain = Vec<ThreadId>;
 
 lazy_static! {
     static ref ACTIVE_CALL_CHAINS: Mutex<HashMap<fiber::FiberId, CallChain>> =

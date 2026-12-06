@@ -12,11 +12,11 @@ use wasmtime::{
 use crate::runtime::convert::{to_component_val, val_to_rmpv};
 use crate::runtime::metrics;
 
+use super::{instantiate_with_call_chain, CallJob, ExportCacheKey, SyncWasmStates};
 use super::{
     resources::{from_session_val, to_session_val, SessionCallResult},
     SessionResources,
 };
-use super::{CallJob, ExportCacheKey, SyncWasmStates};
 
 #[derive(Hash)]
 struct ExportCacheKeyRef<'a> {
@@ -110,7 +110,8 @@ pub(super) async fn execute_call_job(
 ) -> Result<RmpvValue> {
     scratch.clear();
     let started = Instant::now();
-    let instance_result = instance_pre.instantiate_async(&mut *store).await;
+    let instance_result =
+        instantiate_with_call_chain(store, instance_pre, job.call_chain.clone()).await;
     metrics::observe_instantiation(started.elapsed());
     let instance = instance_result?;
     execute_call_job_on_instance(store, &instance, component, export_cache, job, scratch).await
@@ -128,6 +129,7 @@ pub(super) async fn execute_call_job_on_instance(
     let result =
         execute_call_job_on_instance_inner(store, instance, component, export_cache, job, scratch)
             .await;
+    store.data_mut().leave_call();
     scratch.clear();
     result
 }
@@ -226,6 +228,7 @@ pub(super) async fn execute_session_call_job_on_instance(
         scratch,
     )
     .await;
+    store.data_mut().leave_call();
     scratch.clear();
     result
 }

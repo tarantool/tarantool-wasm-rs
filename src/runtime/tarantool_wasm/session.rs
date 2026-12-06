@@ -76,9 +76,13 @@ pub(super) fn run_session_worker(
     config: WasmConfig,
     with_fuel: bool,
     export_cache: Arc<ExportCache>,
-    ready_tx: WorkerResultSender<()>,
+    startup: WorkerStartup,
     cmd_rx: std_mpsc::Receiver<SessionCommand>,
 ) -> Result<()> {
+    let WorkerStartup {
+        caller_chain,
+        ready_tx,
+    } = startup;
     let PreparedComponent {
         component,
         instance_pre,
@@ -107,7 +111,11 @@ pub(super) fn run_session_worker(
     metrics::observe_runtime_setup(runtime_started.elapsed());
 
     let instantiation_started = std::time::Instant::now();
-    let instance = match rt.block_on(instance_pre.instantiate_async(&mut store)) {
+    let instance = match rt.block_on(instantiate_with_call_chain(
+        &mut store,
+        &instance_pre,
+        caller_chain,
+    )) {
         Ok(instance) => instance,
         Err(err) => {
             let init_error =
@@ -232,6 +240,10 @@ pub fn tt_wasm_open_session(module_uid: String, config: Option<WasmConfig>) -> R
 
     let (cmd_tx, cmd_rx) = std_mpsc::channel();
     let (ready_tx, ready_rx) = worker_result_channel();
+    let startup = WorkerStartup {
+        caller_chain: current_call_chain(),
+        ready_tx,
+    };
 
     let module_uid_for_thread = module_uid.clone();
     let worker = spawn_tt_thread("wasm-session".to_string(), move || {
@@ -244,7 +256,7 @@ pub fn tt_wasm_open_session(module_uid: String, config: Option<WasmConfig>) -> R
             cfg,
             fuel,
             export_cache,
-            ready_tx,
+            startup,
             cmd_rx,
         )
     })?;

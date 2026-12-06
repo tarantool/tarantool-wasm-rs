@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use crate::runtime::{
     metrics,
+    tarantool_wasm::{install_call_chain, CallChain},
     tx::{tx_push, TxCtx},
     tx_fiber::{Job, TxFiber},
 };
@@ -95,6 +96,33 @@ impl ExecutorImpl for TxFiberExecutor {
         reply_rx
             .await
             .expect("transaction fiber dropped a job without replying")
+    }
+}
+
+/// An executor carrying the guest call chain to the fiber that runs the host call.
+pub(crate) struct ChainedExecutor {
+    inner: Executor,
+    call_chain: CallChain,
+}
+
+impl ChainedExecutor {
+    pub(crate) fn new(inner: Executor, call_chain: CallChain) -> Self {
+        Self { inner, call_chain }
+    }
+
+    pub(crate) async fn execute<F, R>(self, task: F) -> R
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let Self { inner, call_chain } = self;
+        inner
+            .execute(move || {
+                // A synchronous trigger runs on this fiber while the guest waits for the host call.
+                let _guard = install_call_chain(call_chain);
+                task()
+            })
+            .await
     }
 }
 

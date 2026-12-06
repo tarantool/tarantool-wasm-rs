@@ -133,10 +133,6 @@ fn run_interpreter_call_job(
     call_chain: CallChain,
 ) -> Result<Result<Vec<u8>>> {
     reset_store_fuel(ctx.store, ctx.with_fuel, ctx.config);
-    let state = ctx.store.data_mut();
-    state.set_caller_session_id(Some(caller_session_id));
-    state.enter_call(call_chain)?;
-
     let call_job = CallJob::new(None, "call".to_string(), Vec::new());
     let call_index = resolve_call_export_index(ctx.component, ctx.export_cache, &call_job)?;
     let call = ctx
@@ -146,11 +142,15 @@ fn run_interpreter_call_job(
             call_index,
         )?;
 
+    let state = ctx.store.data_mut();
+    state.set_caller_session_id(Some(caller_session_id));
+    state.enter_call(call_chain)?;
     let fuel_before = ctx.store.get_fuel().ok();
     let started = std::time::Instant::now();
     let call_result = ctx
         .rt
         .block_on(call.call_async(&mut *ctx.store, (func, args_msgpack)));
+    ctx.store.data_mut().leave_call();
     metrics::observe_guest_execution(started.elapsed());
     metrics::observe_fuel(fuel_before, ctx.store.get_fuel().ok());
     if let Err(err) = &call_result {
@@ -174,12 +174,17 @@ struct InterpreterInstanceCtx<'a> {
 fn instantiate_interpreter_instance(
     ctx: &InterpreterInstanceCtx<'_>,
     next_resource_id: u64,
+    caller_chain: CallChain,
 ) -> Result<(Store<SyncWasmStates>, Instance, SessionResources)> {
     let mut store = init_store(ctx.engine, ctx.config, ctx.with_fuel)?;
     let started = std::time::Instant::now();
     let instance = ctx
         .rt
-        .block_on(ctx.instance_pre.instantiate_async(&mut store))
+        .block_on(instantiate_with_call_chain(
+            &mut store,
+            ctx.instance_pre,
+            caller_chain,
+        ))
         .map_err(|err| {
             anyhow!(
                 "failed to instantiate interpreter `{}`: {err}",
@@ -203,9 +208,13 @@ pub(super) fn run_interpreter_worker(
     config: WasmConfig,
     with_fuel: bool,
     export_cache: Arc<ExportCache>,
-    ready_tx: WorkerResultSender<()>,
+    startup: WorkerStartup,
     cmd_rx: std_mpsc::Receiver<InterpreterCommand>,
 ) -> Result<()> {
+    let WorkerStartup {
+        caller_chain,
+        ready_tx,
+    } = startup;
     let PreparedComponent {
         component,
         instance_pre,
@@ -233,7 +242,7 @@ pub(super) fn run_interpreter_worker(
         rt: &rt,
     };
     let (mut store, mut instance, mut resources) =
-        match instantiate_interpreter_instance(&instance_ctx, 1) {
+        match instantiate_interpreter_instance(&instance_ctx, 1, caller_chain) {
             Ok(v) => v,
             Err(init_error) => {
                 let _ = ready_tx.send(Err(anyhow!("{init_error}")));
@@ -269,7 +278,7 @@ pub(super) fn run_interpreter_worker(
                     },
                     code,
                     caller_session_id,
-                    call_chain,
+                    call_chain.clone(),
                 );
                 match result {
                     Ok(Ok(())) => {
@@ -279,7 +288,11 @@ pub(super) fn run_interpreter_worker(
                         let _ = result_tx.send(Err(err));
                     }
                     Err(err) => {
-                        match instantiate_interpreter_instance(&instance_ctx, resources.next_id()) {
+                        match instantiate_interpreter_instance(
+                            &instance_ctx,
+                            resources.next_id(),
+                            call_chain,
+                        ) {
                             Ok((new_store, new_instance, new_resources)) => {
                                 store = new_store;
                                 instance = new_instance;
@@ -318,7 +331,7 @@ pub(super) fn run_interpreter_worker(
                     func,
                     args_msgpack,
                     caller_session_id,
-                    call_chain,
+                    call_chain.clone(),
                 );
                 match result {
                     Ok(Ok(raw)) => {
@@ -328,7 +341,11 @@ pub(super) fn run_interpreter_worker(
                         let _ = result_tx.send(Err(err));
                     }
                     Err(err) => {
-                        match instantiate_interpreter_instance(&instance_ctx, resources.next_id()) {
+                        match instantiate_interpreter_instance(
+                            &instance_ctx,
+                            resources.next_id(),
+                            call_chain,
+                        ) {
                             Ok((new_store, new_instance, new_resources)) => {
                                 store = new_store;
                                 instance = new_instance;
@@ -365,7 +382,11 @@ pub(super) fn run_interpreter_worker(
                     .err()
                     .is_some_and(|err| err.downcast_ref::<wasmtime::Trap>().is_some())
                 {
-                    match instantiate_interpreter_instance(&instance_ctx, resources.next_id()) {
+                    match instantiate_interpreter_instance(
+                        &instance_ctx,
+                        resources.next_id(),
+                        job.call_chain,
+                    ) {
                         Ok((new_store, new_instance, new_resources)) => {
                             store = new_store;
                             instance = new_instance;
