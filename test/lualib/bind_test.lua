@@ -1,18 +1,22 @@
 local t = require('luatest')
 local wasm = require('wasm')
+local fiber = require('fiber')
 local fio = require('fio')
 
 package.path = './test/?.lua;' .. package.path
 local utils = require('utils')
 
-local g = t.group('bind')
+local g = t.group('bind', {
+    {interpreter = false},
+    {interpreter = true},
+})
 
 g.before_all(function(cg)
     local path = fio.pathjoin(
         utils.get_test_dir(), 'lualib', 'wasm_component_test',
         'component_exports_test', 'adder.wasm'
     )
-    cg.module = wasm.load(path)
+    cg.module = wasm.load(path, cg.params)
     cg.bound = wasm.bind(cg.module)
 end)
 
@@ -35,6 +39,28 @@ g.test_interface_exports = function(cg)
     t.assert_equals(nums['t-bool'](true), true)
     t.assert_equals(nums['t-u64'](1234567890), 1234567890)
     t.assert_equals(nums['t-f64'](3.1415), 3.1415)
+end
+
+g.test_concurrent_calls_keep_request_results = function(cg)
+    local echo = cg.bound['t-string']
+    local workers = 8
+    local calls = 8
+    local done = fiber.channel(workers * calls)
+    for worker = 1, workers do
+        fiber.new(function()
+            for call = 1, calls do
+                local expected = string.format('worker %d call %d', worker, call)
+                done:put({expected, pcall(echo, expected)})
+            end
+        end)
+    end
+
+    for _ = 1, workers * calls do
+        local result = done:get(10)
+        t.assert(result ~= nil, 'bound export call timed out')
+        t.assert(result[2], tostring(result[3]))
+        t.assert_equals(result[3], result[1])
+    end
 end
 
 g.test_runtime_interfaces_are_hidden = function(cg)

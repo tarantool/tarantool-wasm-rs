@@ -16,9 +16,8 @@ use crate::runtime::metrics::TimingSnapshot;
 use crate::runtime::tarantool_wasm::resources::SessionCallResult;
 use crate::runtime::tarantool_wasm::{
     debug_assert_tx_thread, start_wasm_call_function, start_wasm_call_functions,
-    start_wasm_session_call_function_with_ownership,
-    start_wasm_session_call_functions_with_ownership, tt_wasm_bind_instance, tt_wasm_close_session,
-    tt_wasm_drop_module, tt_wasm_export_names, tt_wasm_instance_call_function_with_ownership,
+    start_wasm_instance_call, start_wasm_session_call_functions_with_ownership,
+    tt_wasm_bind_instance, tt_wasm_close_session, tt_wasm_drop_module, tt_wasm_export_names,
     tt_wasm_interpreter_call, tt_wasm_interpreter_exec, tt_wasm_interpreter_key,
     tt_wasm_load_module, tt_wasm_open_session, tt_wasm_pipe_spawn, tt_wasm_precompile_component,
     tt_wasm_run_module, tt_wasm_stats, PipeStream, WasmCallHandle, WasmInstanceTarget,
@@ -734,52 +733,37 @@ fn create_interpreter_functions(lua: &Lua) -> LuaResult<(LuaFunction, LuaFunctio
     .call((raw_exec, raw_call, key_for))
 }
 
-struct LuaSessionCallState {
-    receiver: Option<WorkerResultReceiver<SessionCallResult>>,
+struct LuaInstanceCallState {
+    receiver: WorkerResultReceiver<SessionCallResult>,
     instance: Arc<InstanceLease>,
     used: Vec<LuaWasmResource>,
 }
 
-struct LuaSessionCallHandle(Mutex<LuaSessionCallState>);
+pub(super) struct LuaInstanceCallHandle(Option<LuaInstanceCallState>);
 
-impl LuaUserData for LuaSessionCallHandle {
+impl LuaInstanceCallHandle {
+    fn receiver(&self) -> LuaResult<&WorkerResultReceiver<SessionCallResult>> {
+        self.0
+            .as_ref()
+            .map(|state| &state.receiver)
+            .ok_or_else(|| LuaError::runtime("instance call result already taken"))
+    }
+}
+
+impl LuaUserData for LuaInstanceCallHandle {
     fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("ready", |_, this, ()| {
-            this.0
-                .lock()
-                .map_err(|_| LuaError::runtime("session call state lock poisoned"))?
-                .receiver
-                .as_ref()
-                .ok_or_else(|| LuaError::runtime("session call result already taken"))?
-                .ready_or_subscribe()
-                .map_err(LuaError::runtime)
+            this.receiver().map(WorkerResultReceiver::is_ready)
         });
-        methods.add_method("unsubscribe", |_, this, ()| {
-            this.0
-                .lock()
-                .map_err(|_| LuaError::runtime("session call state lock poisoned"))?
-                .receiver
-                .as_ref()
-                .ok_or_else(|| LuaError::runtime("session call result already taken"))?
-                .unsubscribe_current()
-                .map_err(LuaError::runtime)
-        });
-        methods.add_method("take", |lua, this, ()| {
-            let (receiver, instance, used) = {
-                let mut state = this
-                    .0
-                    .lock()
-                    .map_err(|_| LuaError::runtime("session call state lock poisoned"))?;
-                let receiver = state
-                    .receiver
-                    .take()
-                    .ok_or_else(|| LuaError::runtime("session call result already taken"))?;
-                (
-                    receiver,
-                    Arc::clone(&state.instance),
-                    std::mem::take(&mut state.used),
-                )
-            };
+        methods.add_method_mut("take", |lua, this, ()| {
+            let LuaInstanceCallState {
+                receiver,
+                instance,
+                used,
+            } = this
+                .0
+                .take()
+                .ok_or_else(|| LuaError::runtime("instance call result already taken"))?;
             let result = receiver.recv_ready().map_err(mlua::Error::external)?;
             mark_consumed(&used, &result.consumed);
             from_rmpv_with_instance(lua, &result.value, instance)
@@ -803,19 +787,8 @@ impl LuaUserData for LuaSessionBatchHandle {
                 .map_err(|_| LuaError::runtime("session batch state lock poisoned"))?
                 .receiver
                 .as_ref()
-                .ok_or_else(|| LuaError::runtime("session batch result already taken"))?
-                .ready_or_subscribe()
-                .map_err(LuaError::runtime)
-        });
-        methods.add_method("unsubscribe", |_, this, ()| {
-            this.0
-                .lock()
-                .map_err(|_| LuaError::runtime("session batch state lock poisoned"))?
-                .receiver
-                .as_ref()
-                .ok_or_else(|| LuaError::runtime("session batch result already taken"))?
-                .unsubscribe_current()
-                .map_err(LuaError::runtime)
+                .map(WorkerResultReceiver::is_ready)
+                .ok_or_else(|| LuaError::runtime("session batch result already taken"))
         });
         methods.add_method("take", |lua, this, ()| {
             let (receiver, instance, used) = {
@@ -845,29 +818,44 @@ impl LuaUserData for LuaSessionBatchHandle {
     }
 }
 
-/// Start a function call on an already opened long-lived WASM session.
-fn session_call_start(lua: &Lua, args: LuaMultiValue) -> LuaResult<LuaSessionCallHandle> {
-    let mut iter = args.into_iter();
-
-    let session_handle = parse_required_string(iter.next(), "expected session_handle as string")?;
-    let (interface, func) = parse_function_selector(iter.next())?;
-    let rest_args: Vec<Value> = iter.collect();
-
-    let instance = InstanceLease::borrowed(WasmInstanceTarget::Session(session_handle.clone()));
+fn start_export_call(
+    lua: &Lua,
+    instance: Arc<InstanceLease>,
+    interface: Option<String>,
+    func: String,
+    args: impl IntoIterator<Item = Value>,
+) -> LuaResult<LuaInstanceCallHandle> {
     let mut used = Vec::new();
-    let rmp_args = rest_args
-        .iter()
-        .map(|value| to_rmpv_with_instance_tracking(lua, value, instance.as_ref(), &mut used))
+    let args = args
+        .into_iter()
+        .map(|value| to_rmpv_with_instance_tracking(lua, &value, instance.as_ref(), &mut used))
         .collect::<Result<Vec<_>, _>>()?;
+    start_instance_call(instance, interface, func, args, used)
+}
 
-    let receiver =
-        start_wasm_session_call_function_with_ownership(session_handle, interface, func, rmp_args)
-            .map_err(mlua::Error::external)?;
-    Ok(LuaSessionCallHandle(Mutex::new(LuaSessionCallState {
-        receiver: Some(receiver),
+pub(super) fn start_instance_call(
+    instance: Arc<InstanceLease>,
+    interface: Option<String>,
+    func: String,
+    args: Vec<RmpvValue>,
+    used: Vec<LuaWasmResource>,
+) -> LuaResult<LuaInstanceCallHandle> {
+    let receiver = start_wasm_instance_call(instance.target(), interface, func, args)
+        .map_err(mlua::Error::external)?;
+    Ok(LuaInstanceCallHandle(Some(LuaInstanceCallState {
+        receiver,
         instance,
         used,
     })))
+}
+
+/// Start a function call on an already opened long-lived WASM session.
+fn session_call_start(lua: &Lua, args: LuaMultiValue) -> LuaResult<LuaInstanceCallHandle> {
+    let mut iter = args.into_iter();
+    let session_handle = parse_required_string(iter.next(), "expected session_handle as string")?;
+    let (interface, func) = parse_function_selector(iter.next())?;
+    let instance = InstanceLease::borrowed(WasmInstanceTarget::Session(session_handle));
+    start_export_call(lua, instance, interface, func, iter)
 }
 
 /// Start multiple calls on an already opened long-lived WASM session.
@@ -915,45 +903,55 @@ fn close_session(_: &Lua, session_handle: String) -> LuaResult<bool> {
     Ok(true)
 }
 
-fn create_session_functions(lua: &Lua) -> LuaResult<(LuaFunction, LuaFunction, LuaFunction)> {
-    let call_start = lua.create_function(session_call_start)?;
-    let batch_start = lua.create_function(session_batch_start)?;
-    let raw_close = lua.create_function(close_session)?;
+const CALL_WRAPPER_KEY: &str = "wasm.call_wrapper";
 
+fn create_call_wrapper(lua: &Lua) -> LuaResult<LuaFunction> {
+    // Yield after the Rust callback returns so mlua's active Lua state is restored.
     lua.load(
         r#"
-        local call_start, batch_start, raw_close = ...
         local fiber = require('fiber')
+        local monotonic = require('clock').monotonic
 
-        local function finish_in_background(handle)
-            fiber.create(function()
-                while not handle:ready() do
+        -- Check readiness from Lua so completion needs no TX pool callback.
+        local function wait_for_result(handle)
+            if handle:ready() then
+                return
+            end
+            local fast_wait_until = monotonic() + 0.0005
+            repeat
+                if monotonic() < fast_wait_until then
                     fiber.yield()
+                else
+                    fiber.sleep(0.001)
                 end
-                pcall(handle.take, handle)
-            end)
+            until handle:ready()
         end
 
         local function await(handle)
-            while not handle:ready() do
-                local ok, err = pcall(fiber.yield)
-                if not ok then
-                    handle:unsubscribe()
-                    finish_in_background(handle)
-                    error(err, 0)
-                end
+            local ok, err = pcall(wait_for_result, handle)
+            if not ok then
+                fiber.create(function()
+                    wait_for_result(handle)
+                    pcall(handle.take, handle)
+                end)
+                error(err, 0)
             end
             return handle:take()
         end
 
-        return function(...)
-            return await(call_start(...))
-        end, function(...)
-            return await(batch_start(...))
-        end, raw_close
+        return function(start)
+            return function(...)
+                return await(start(...))
+            end
+        end
         "#,
     )
-    .call((call_start, batch_start, raw_close))
+    .eval()
+}
+
+pub(super) fn wrap_instance_call(lua: &Lua, start: LuaFunction) -> LuaResult<LuaFunction> {
+    let wrap: LuaFunction = lua.named_registry_value(CALL_WRAPPER_KEY)?;
+    wrap.call(start)
 }
 
 /// Return a Lua table describing all exported functions of a module.
@@ -1008,22 +1006,16 @@ fn create_bound_export(
     interface: Option<String>,
     func: String,
 ) -> LuaResult<LuaFunction> {
-    lua.create_function(move |lua, args: LuaMultiValue| {
-        let mut used = Vec::new();
-        let rmp_args = args
-            .iter()
-            .map(|value| to_rmpv_with_instance_tracking(lua, value, instance.as_ref(), &mut used))
-            .collect::<Result<Vec<_>, _>>()?;
-        let result = tt_wasm_instance_call_function_with_ownership(
-            instance.target(),
+    let start = lua.create_function(move |lua, args: LuaMultiValue| {
+        start_export_call(
+            lua,
+            Arc::clone(&instance),
             interface.clone(),
             func.clone(),
-            rmp_args,
+            args,
         )
-        .map_err(mlua::Error::external)?;
-        mark_consumed(&used, &result.consumed);
-        from_rmpv_with_instance(lua, &result.value, Arc::clone(&instance))
-    })
+    })?;
+    wrap_instance_call(lua, start)
 }
 
 fn resource_member(func: &str) -> Option<(&str, &str)> {
@@ -1173,8 +1165,10 @@ pub(crate) fn create_module(lua: &Lua) -> LuaResult<LuaTable> {
     let (call, batch, join, cancel) = create_async_execution_functions(lua)?;
     let (serialized_interpreter_exec, serialized_interpreter_call) =
         create_interpreter_functions(lua)?;
-    let (serialized_session_call, serialized_session_batch, serialized_close_session) =
-        create_session_functions(lua)?;
+    let wrap_call = create_call_wrapper(lua)?;
+    lua.set_named_registry_value(CALL_WRAPPER_KEY, wrap_call.clone())?;
+    let session_call: LuaFunction = wrap_call.call(lua.create_function(session_call_start)?)?;
+    let session_batch: LuaFunction = wrap_call.call(lua.create_function(session_batch_start)?)?;
     let bind = create_bind_function(
         lua,
         serialized_interpreter_exec.clone(),
@@ -1194,9 +1188,9 @@ pub(crate) fn create_module(lua: &Lua) -> LuaResult<LuaTable> {
     module.set("batch", batch)?;
     module.set("interpreter_exec", serialized_interpreter_exec)?;
     module.set("interpreter_call", serialized_interpreter_call)?;
-    module.set("session_call", serialized_session_call)?;
-    module.set("session_batch", serialized_session_batch)?;
-    module.set("close_session", serialized_close_session)?;
+    module.set("session_call", session_call)?;
+    module.set("session_batch", session_batch)?;
+    module.set("close_session", lua.create_function(close_session)?)?;
     module.set("exports", lua.create_function(exports)?)?;
     module.set("bind", bind)?;
     module.set("drop", lua.create_function(drop)?)?;

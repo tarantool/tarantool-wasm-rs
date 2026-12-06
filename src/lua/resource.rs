@@ -6,13 +6,13 @@ use std::sync::{
 use mlua::prelude::*;
 use rmpv::Value as RmpvValue;
 
+use super::api::{start_instance_call, wrap_instance_call, LuaInstanceCallHandle};
 use crate::runtime::{
     convert::{from_rmpv, to_rmpv},
     tarantool_wasm::{
         resources::{decode_resource_handle, encode_resource_argument},
-        tt_wasm_close_instance_detached, tt_wasm_instance_call_function_with_ownership,
-        tt_wasm_instance_drop_resource, tt_wasm_instance_drop_resource_detached,
-        WasmInstanceTarget,
+        tt_wasm_close_instance_detached, tt_wasm_instance_drop_resource,
+        tt_wasm_instance_drop_resource_detached, WasmInstanceTarget,
     },
 };
 
@@ -98,14 +98,19 @@ impl LuaWasmResource {
         Ok(encode_resource_argument(self.0.id))
     }
 
-    fn call_method(&self, lua: &Lua, method: &str, args: LuaMultiValue) -> LuaResult<LuaValue> {
+    fn start_method_call(
+        &self,
+        lua: &Lua,
+        method: &str,
+        args: LuaMultiValue,
+    ) -> LuaResult<LuaInstanceCallHandle> {
         if !self.0.alive.load(Ordering::Acquire) {
             return Err(LuaError::runtime("WIT resource has been dropped"));
         }
         let mut iter = args.into_iter();
         let _self = iter.next();
         let mut values = vec![encode_resource_argument(self.0.id)];
-        let mut used = Vec::new();
+        let mut used = vec![self.clone()];
         for value in iter {
             values.push(to_rmpv_with_instance_tracking(
                 lua,
@@ -114,15 +119,13 @@ impl LuaWasmResource {
                 &mut used,
             )?);
         }
-        let result = tt_wasm_instance_call_function_with_ownership(
-            self.0.instance.target(),
+        start_instance_call(
+            Arc::clone(&self.0.instance),
             self.0.interface.clone(),
             format!("[method]{}.{}", self.0.resource, method),
             values,
+            used,
         )
-        .map_err(mlua::Error::external)?;
-        mark_consumed(&used, &result.consumed);
-        from_rmpv_with_instance(lua, &result.value, Arc::clone(&self.0.instance))
     }
 }
 
@@ -136,9 +139,10 @@ impl LuaUserData for LuaWasmResource {
         });
         methods.add_meta_method(LuaMetaMethod::Index, |lua, this, method: String| {
             let resource = this.clone();
-            lua.create_function(move |lua, args: LuaMultiValue| {
-                resource.call_method(lua, &method, args)
-            })
+            let start = lua.create_function(move |lua, args: LuaMultiValue| {
+                resource.start_method_call(lua, &method, args)
+            })?;
+            wrap_instance_call(lua, start)
         });
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
             let state = if this.0.alive.load(Ordering::Acquire) {

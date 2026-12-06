@@ -72,9 +72,9 @@ use self::{
     },
     exports::{collect_exports, export_info_from_component_func},
     interpreter::{
-        close_interpreter_impl, run_interpreter_worker,
-        tt_wasm_interpreter_call_export_with_ownership, tt_wasm_interpreter_drop_resource,
-        tt_wasm_interpreter_drop_resource_detached, InterpreterCommand, SharedInterpreterEntry,
+        close_interpreter_impl, run_interpreter_worker, start_wasm_interpreter_export_call,
+        tt_wasm_interpreter_drop_resource, tt_wasm_interpreter_drop_resource_detached,
+        InterpreterCommand, SharedInterpreterEntry,
     },
     linker::{build_runtime_linker, runtime_config},
     reentrancy::{current_call_chain, ensure_target_not_active, CallChain},
@@ -108,11 +108,9 @@ pub(crate) use self::{
     pipe::WasmPipeProcess,
     reentrancy::install_call_chain,
     session::{
-        start_wasm_session_call_function_with_ownership,
-        start_wasm_session_call_functions_with_ownership, tt_wasm_bind_instance,
-        tt_wasm_close_instance_detached, tt_wasm_instance_call_function_with_ownership,
-        tt_wasm_instance_drop_resource, tt_wasm_instance_drop_resource_detached,
-        WasmInstanceTarget,
+        start_wasm_instance_call, start_wasm_session_call_functions_with_ownership,
+        tt_wasm_bind_instance, tt_wasm_close_instance_detached, tt_wasm_instance_drop_resource,
+        tt_wasm_instance_drop_resource_detached, WasmInstanceTarget,
     },
     store::SyncWasmStates,
 };

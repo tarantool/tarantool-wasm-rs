@@ -92,18 +92,6 @@ impl WorkerCompletion {
         Ok(false)
     }
 
-    fn unsubscribe_current(&self) -> Result<()> {
-        debug_assert_tx_thread();
-        let mut waiter = self.waiter.lock().unwrap();
-        let current = fiber::id();
-        match *waiter {
-            Some(existing) if existing == current => *waiter = None,
-            None => {}
-            Some(_) => return Err(anyhow!("worker result is awaited by another fiber")),
-        }
-        Ok(())
-    }
-
     fn finish(&self) {
         self.finished.store(true, Ordering::Release);
         let waiter = self.waiter.lock().unwrap().take();
@@ -177,13 +165,13 @@ impl<T> WorkerResultReceiver<T> {
         self.completion.ready_or_subscribe()
     }
 
-    pub(crate) fn unsubscribe_current(&self) -> Result<()> {
-        self.completion.unsubscribe_current()
+    pub(crate) fn is_ready(&self) -> bool {
+        self.completion.finished.load(Ordering::Acquire)
     }
 
     pub(crate) fn recv_ready(self) -> Result<T> {
         debug_assert_tx_thread();
-        let ready = if self.completion.finished.load(Ordering::Acquire) {
+        let ready = if self.is_ready() {
             Ok(())
         } else {
             Err(anyhow!("worker response is not ready"))
