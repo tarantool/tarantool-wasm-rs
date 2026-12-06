@@ -298,16 +298,15 @@ pub(crate) fn tt_wasm_bind_instance(module_uid: String) -> Result<WasmInstanceTa
     }
 }
 
-pub(crate) fn tt_wasm_instance_call_function_with_ownership(
+pub(crate) fn start_wasm_instance_call(
     target: &WasmInstanceTarget,
     interface: Option<String>,
     func: String,
     args: Vec<RmpvValue>,
-) -> Result<SessionCallResult> {
-    target.ensure_not_reentrant()?;
+) -> Result<WorkerResultReceiver<SessionCallResult>> {
     match target {
         WasmInstanceTarget::Session(session_handle) => {
-            tt_wasm_session_call_function_with_ownership(
+            start_wasm_session_call_function_with_ownership(
                 session_handle.clone(),
                 interface,
                 func,
@@ -315,7 +314,7 @@ pub(crate) fn tt_wasm_instance_call_function_with_ownership(
             )
         }
         WasmInstanceTarget::Interpreter(entry) => {
-            tt_wasm_interpreter_call_export_with_ownership(entry, interface, func, args)
+            start_wasm_interpreter_export_call(entry, interface, func, args)
         }
     }
 }
