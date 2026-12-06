@@ -122,7 +122,7 @@ sequenceDiagram
     Store-->>Guest: handler resource
     Guest->>Store: handler.call(MessagePack input)
     Store->>Store: resolve resource to callback name
-    Store->>TX: Executor::TxPush(name, bytes)
+    Store->>TX: Dispatch callback to the selected TX fiber
     TX->>Lua: lookup current closure and invoke
     Lua->>Lua: resume coroutine until final return
     Lua-->>TX: Lua result
@@ -131,17 +131,18 @@ sequenceDiagram
     Guest->>Store: drop handler
 ```
 
-Registration, replacement, invocation, and removal are serialized on the TX
-thread. Concurrent calls from different component workers therefore execute
-one at a time against the current registry entry.
+Registration, replacement, and removal run on the TX thread. Each invocation
+looks up the current registration before running. When a callback yields,
+another callback can run on its own TX fiber and Lua stack.
 
 ## Yielding and cancellation
 
-Each invocation creates an `mlua::Thread` from the registered closure.
-`coroutine.yield()` suspends that thread, and the runtime resumes it with no
-arguments until the closure returns its final value. Values passed to
-`coroutine.yield()` are intermediate control values and are not sent to the
-guest.
+Each invocation runs on a private Lua stack on the selected Tarantool fiber.
+When the guest has an open transaction, the callback runs on the transaction's
+owner fiber, so its database operations participate in the same transaction.
+`coroutine.yield()` suspends the callback coroutine, and the runtime resumes it
+with no arguments until it returns its final value. The guest receives the
+final value.
 
 `fiber.yield()` and `fiber.sleep()` suspend the Tarantool fiber that executes
 the TX callback. Other Tarantool fibers continue to run while the Wasm worker

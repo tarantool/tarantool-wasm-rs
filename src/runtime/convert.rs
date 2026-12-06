@@ -423,12 +423,15 @@ pub(crate) fn rmpv_to_lua_via_msgpack(
     lua: &mlua::Lua,
     val: &rmpv::Value,
 ) -> mlua::Result<mlua::Value> {
-    let mut normalized = val.clone();
-    normalize_msgpack_ext_for_tarantool(&mut normalized).map_err(mlua::Error::external)?;
-    let encoded = rmpv_to_msgpack_bytes(&normalized).map_err(mlua::Error::external)?;
+    let encoded = rmpv_to_tarantool_msgpack_bytes(val.clone()).map_err(mlua::Error::external)?;
     let msgpack = lua_msgpack_module(lua)?;
     let decode: mlua::Function = msgpack.get("decode")?;
     decode.call(lua.create_string(&encoded)?)
+}
+
+pub(crate) fn rmpv_to_tarantool_msgpack_bytes(mut value: RmpvValue) -> Result<Vec<u8>> {
+    normalize_msgpack_ext_for_tarantool(&mut value)?;
+    rmpv_to_msgpack_bytes(&value)
 }
 
 pub fn to_rmpv(lua: &mlua::Lua, val: &mlua::Value) -> Result<rmpv::Value, mlua::Error> {
