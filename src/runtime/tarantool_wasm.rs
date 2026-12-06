@@ -55,7 +55,7 @@ use wasmtime_wasi_tls::{WasiTlsCtx, WasiTlsCtxBuilder, WasiTlsCtxView, WasiTlsVi
 
 use crate::ffi;
 use crate::runtime::{
-    executor::{Executor, TxMode},
+    executor::{ChainedExecutor, Executor, TxMode},
     lifecycle, metrics,
     tx::{begin_shutdown, drain_stopping_queue, run_on_tx_detached},
     wasm_fiber::{WasmFiber, WasmFiberCanceler, WasmFiberStatus},
@@ -68,7 +68,7 @@ use self::{
     },
     execution::{
         current_session_id, join_handle_via_coio, worker_result_channel, CallJob, ExportCacheKey,
-        WasmRunEntry, WorkerResultSender,
+        WasmRunEntry, WorkerResultSender, WorkerStartup,
     },
     exports::{collect_exports, export_info_from_component_func},
     interpreter::{
@@ -77,12 +77,12 @@ use self::{
         InterpreterCommand, SharedInterpreterEntry,
     },
     linker::{build_runtime_linker, runtime_config},
-    reentrancy::{current_call_chain, ensure_target_not_active, CallChain},
+    reentrancy::{current_call_chain, ensure_target_not_active},
     registry::{ExportMap, ModuleMode, PreparedComponent, RuntimeState},
     resources::{SessionCallResult, SessionResources},
     session::{close_session_impl, SessionCommand, WasmSession},
     shutdown::shutdown_runtime,
-    store::{init_store, reset_store_fuel},
+    store::{init_store, instantiate_with_call_chain, reset_store_fuel},
     threading::spawn_tt_thread,
     worker_pool::{StatelessExecution, StatelessWorkerPool},
 };
@@ -106,7 +106,7 @@ pub(crate) use self::{
         WorkerResultReceiver,
     },
     pipe::WasmPipeProcess,
-    reentrancy::install_call_chain,
+    reentrancy::{install_call_chain, CallChain},
     session::{
         start_wasm_instance_call, start_wasm_session_call_functions_with_ownership,
         tt_wasm_bind_instance, tt_wasm_close_instance_detached, tt_wasm_instance_drop_resource,

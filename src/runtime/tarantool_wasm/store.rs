@@ -92,7 +92,7 @@ pub(crate) struct WasmStates {
     pub(crate) tx_mode: TxMode,
     pub(crate) caller_session_id: Option<u64>,
     pub(crate) instance_thread_id: ThreadId,
-    pub(crate) call_chain: CallChain,
+    caller_chain: CallChain,
 }
 
 impl WasmStates {
@@ -209,7 +209,7 @@ impl WasmStates {
             tx_mode: TxMode::None,
             caller_session_id: None,
             instance_thread_id: thread::current().id(),
-            call_chain: Vec::new(),
+            caller_chain: Vec::new(),
         })
     }
 }
@@ -365,8 +365,12 @@ impl SyncWasmStates {
         state.tx_fiber = None;
     }
 
-    pub fn executor(&self) -> Executor {
-        self.state.lock().unwrap().executor.clone()
+    pub(crate) fn executor(&self) -> ChainedExecutor {
+        let state = self.state.lock().unwrap();
+        let mut call_chain = Vec::with_capacity(state.caller_chain.len() + 1);
+        call_chain.extend_from_slice(&state.caller_chain);
+        call_chain.push(state.instance_thread_id);
+        ChainedExecutor::new(state.executor.clone(), call_chain)
     }
     pub(crate) fn caller_session_id(&self) -> Option<u64> {
         self.state.lock().unwrap().caller_session_id
@@ -375,24 +379,19 @@ impl SyncWasmStates {
         self.state.get_mut().unwrap().caller_session_id = session_id;
     }
 
-    pub(crate) fn enter_call(&mut self, mut call_chain: CallChain) -> Result<()> {
+    pub(crate) fn enter_call(&mut self, call_chain: CallChain) -> Result<()> {
         let state = self.state.get_mut().unwrap();
         if call_chain.contains(&state.instance_thread_id) {
             return Err(anyhow!(
                 "reentrant WASM call reached an already active component instance"
             ));
         }
-        call_chain.push(state.instance_thread_id);
-        state.call_chain = call_chain;
+        state.caller_chain = call_chain;
         Ok(())
     }
 
-    pub(crate) fn call_chain(&self) -> CallChain {
-        self.state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .call_chain
-            .clone()
+    pub(crate) fn leave_call(&mut self) {
+        self.state.get_mut().unwrap().caller_chain.clear();
     }
 
     // Retained for the (now unused) task-rescheduling path: transactions used
@@ -474,6 +473,18 @@ pub(super) fn init_store(
     })();
     metrics::observe_store_setup(started.elapsed());
     result
+}
+
+/// Component initialization can call host functions before any export runs.
+pub(super) async fn instantiate_with_call_chain(
+    store: &mut Store<SyncWasmStates>,
+    instance_pre: &InstancePre<SyncWasmStates>,
+    caller_chain: CallChain,
+) -> Result<Instance> {
+    store.data_mut().enter_call(caller_chain)?;
+    let result = instance_pre.instantiate_async(&mut *store).await;
+    store.data_mut().leave_call();
+    result.map_err(Into::into)
 }
 
 pub(super) fn reset_store_fuel(
