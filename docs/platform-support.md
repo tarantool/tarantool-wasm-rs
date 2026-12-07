@@ -1,6 +1,6 @@
 # Platform compatibility
 
-Linux release builds target x86-64 with Rust 1.96.0 and GLIBC >= 2.28.
+Linux release builds target x86-64 with Rust 1.97.0 and GLIBC >= 2.28.
 Tarantool testing covers versions >= 3.6; binaries do not require an exact
 Tarantool patch version. macOS release builds target arm64.
 

@@ -4,7 +4,7 @@ description: Install the CI Rust toolchain without sharing native caches across 
 inputs:
   toolchain:
     description: Rust toolchain; nightly is used only by cargo-udeps.
-    default: '1.96.0'
+    default: '1.97.0'
   components:
     description: Additional Rust components.
     default: ''
