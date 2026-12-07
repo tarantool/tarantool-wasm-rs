@@ -93,7 +93,7 @@ For language SDK installation and component builds, see
 
 You can use the [prebuilt library](#prebuilt-library) or build from source below.
 
-Prerequisites are Rust 1.96 or newer, `cargo`, `just`, and a compatible
+Prerequisites are Rust 1.97 or newer, `cargo`, `just`, and a compatible
 Tarantool build. Debug and release recipes build for the native host on Linux
 and macOS.
 
