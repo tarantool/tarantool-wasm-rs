@@ -2,7 +2,7 @@ use super::*;
 use crate::bindings::handles::NativeHandles;
 use crate::runtime::tx_fiber::TxFiber;
 
-use std::sync::Arc;
+use std::{num::NonZeroUsize, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Configuration options controlling how a module is executed.
@@ -190,13 +190,31 @@ impl WasmStates {
             .allow_tcp(config.allow_tcp)
             .allow_udp(config.allow_udp);
 
+        let mut filesystem_builder = config
+            .preopened_dirs
+            .iter()
+            .any(|(_, _, perms)| *perms == FsPerms::ReadWrite)
+            .then(|| {
+                let mut builder = WasiCtxBuilder::new();
+                // Keep Wasmtime 49's 1 MiB file write limit for Python 3.12's
+                // single-call resource extraction.
+                builder.max_io_size(NonZeroUsize::new(1024 * 1024).unwrap());
+                builder
+            });
+        let preopen_builder = filesystem_builder.as_mut().unwrap_or(&mut builder);
         for (host, guest, perms) in config.preopened_dirs.iter() {
-            builder.preopened_dir(host, guest, *perms).map_err(|err| {
-                anyhow!("failed to preopen directory `{host}` as `{guest}`: {err}")
-            })?;
+            preopen_builder
+                .preopened_dir(host, guest, *perms)
+                .map_err(|err| {
+                    anyhow!("failed to preopen directory `{host}` as `{guest}`: {err}")
+                })?;
         }
 
-        let ctx = builder.build();
+        let mut ctx = builder.build();
+        if let Some(mut filesystem_builder) = filesystem_builder {
+            // max_io_size also controls sockets. Move only the filesystem context.
+            std::mem::swap(ctx.filesystem(), filesystem_builder.build().filesystem());
+        }
         Ok(Self {
             table,
             handles: NativeHandles::new(),
