@@ -1,0 +1,57 @@
+@since(version = 0.2.0)
+/// Manages tuple formats and their ownership references.
+interface tuple-format {
+
+    @since(version = 0.2.0)
+    use types.{key-def, box-error, tuple-format};
+
+    /// Returns the default tuple format.
+    ///
+    /// This format is used to create tuples not bound to any specific space.
+    ///
+    /// ### Returns
+    /// - An owned `tuple-format` handle. The caller must eventually release it
+    ///   with the public `release` function in this interface.
+    @since(version = 0.2.0)
+    default: func() -> tuple-format;
+
+    /// Creates a new tuple format based on a list of key definitions.
+    ///
+    /// Key definitions supply field types, paths, collations, and nullability
+    /// constraints.
+    ///
+    /// ### Parameters
+    /// - `key-defs`: Borrowed key-definition handles used only for this call.
+    ///   The returned format remains valid after the inputs are released.
+    ///
+    /// ### Returns
+    /// - A new owned `tuple-format` handle. The caller must eventually release
+    ///   it with the public `release` function in this interface.
+    ///
+    /// ### Errors
+    /// - A `box-error` describing the failure.
+    @since(version = 0.2.0)
+    new: func(key-defs: list<key-def>) -> result<tuple-format, box-error>;
+
+    /// Increments the reference counter of the tuple format.
+    ///
+    /// Call this to acquire one additional ownership reference for the same
+    /// handle. Copying the handle alone does not acquire a reference.
+    ///
+    /// ### Parameters
+    /// - `tf`: Tuple format to retain.
+    @since(version = 0.2.0)
+    retain: func(tf: tuple-format);
+
+    /// Decrements the reference counter of the tuple format.
+    ///
+    /// Must be called once for every owned reference. The final `release`
+    /// invalidates all aliases of the handle. Releasing a stale handle traps.
+    ///
+    /// ### Parameters
+    /// - `tf`: Tuple format to release.
+    @since(version = 0.2.0)
+    release: func(tf: tuple-format);
+}
+
+// SPDX-License-Identifier: BSD-2-Clause

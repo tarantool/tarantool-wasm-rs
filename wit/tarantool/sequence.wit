@@ -1,0 +1,78 @@
+@since(version = 0.2.0)
+/// Reads and changes sequences that already exist in Tarantool.
+interface sequence {
+    @since(version = 0.2.0)
+    use types.{sequence, box-error};
+
+    /// Retrieves a sequence object by its name.
+    ///
+    /// The returned record contains a catalog ID and does not own host state.
+    ///
+    /// ### Parameters
+    /// - `name`: The name of the sequence to retrieve.
+    ///
+    /// ### Returns
+    /// - `some` with the sequence, or `none` if no sequence has this name.
+    ///
+    /// ### Errors
+    /// - A `box-error` describing the failure.
+    @since(version = 0.2.0)
+    sequence-by-name: func(name: string) -> result<option<sequence>, box-error>;
+
+    /// Generates the next value of the specified sequence.
+    ///
+    /// This updates the state of the sequence.
+    ///
+    /// ### Parameters
+    /// - `seq`: The target sequence object.
+    ///
+    /// ### Returns
+    /// - The next value of the sequence as `s64`.
+    ///
+    /// ### Errors
+    /// - A `box-error` describing the failure.
+    @since(version = 0.2.0)
+    next: func(seq: sequence) -> result<s64, box-error>;
+
+    /// Returns the current value of the specified sequence.
+    ///
+    /// Unlike `next`, this does not increment the sequence. It returns an error
+    /// if the sequence has not been advanced or set since creation or reset.
+    ///
+    /// ### Parameters
+    /// - `seq`: The target sequence object.
+    ///
+    /// ### Returns
+    /// - The current value of the sequence as `s64`.
+    ///
+    /// ### Errors
+    /// - A `box-error` describing the failure.
+    @since(version = 0.2.0)
+    current: func(seq: sequence) -> result<s64, box-error>;
+
+    /// Sets the sequence to a specific value.
+    ///
+    /// ### Parameters
+    /// - `seq`: The target sequence object.
+    /// - `value`: The new value to assign.
+    ///
+    /// ### Errors
+    /// - A `box-error` describing the failure.
+    @since(version = 0.2.0)
+    set: func(seq: sequence, value: s64) -> result<_, box-error>;
+
+    /// Resets the sequence to its initial state.
+    ///
+    /// This clears the current value. After a reset, `current` returns an error
+    /// until `next` or `set` assigns another value.
+    ///
+    /// ### Parameters
+    /// - `seq`: The target sequence object.
+    ///
+    /// ### Errors
+    /// - A `box-error` describing the failure.
+    @since(version = 0.2.0)
+    reset: func(seq: sequence) -> result<_, box-error>;
+}
+
+// SPDX-License-Identifier: BSD-2-Clause

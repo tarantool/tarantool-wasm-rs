@@ -1,2 +1,5 @@
 [overrides]
 "wasi:tls" = { path = "third-party/wasi-tls/wit" }
+# Stage E3: add `sequence-by-name` to the tarantool:tarantool contract without a
+# registry publish. Vendored copy of the 0.2.0 package (+ sequence-by-name).
+"tarantool:tarantool" = { path = "wit/tarantool" }
