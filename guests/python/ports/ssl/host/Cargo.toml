@@ -8,9 +8,9 @@ publish = false
 [dependencies]
 wasmtime = "51.0.1"
 libc = "0.2.189"
-openssl = "0.10.81"
-openssl-sys = "0.9.117"
+openssl = "0.10.82"
+openssl-sys = "0.9.118"
 foreign-types = "0.3.2"
 
 [build-dependencies]
-cc = "=1.4.7"
+cc = "=1.13.0"
