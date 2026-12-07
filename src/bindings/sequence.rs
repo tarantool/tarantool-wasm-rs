@@ -6,6 +6,28 @@ use crate::ffi;
 use crate::runtime::tarantool_wasm::SyncWasmStates;
 
 impl sequence::Host for SyncWasmStates {
+    async fn sequence_by_name(&mut self, name: String) -> Result<Option<Sequence>, BoxError> {
+        self.executor()
+            .execute(move || {
+                debug_assert_tx_thread();
+                tarantool::error::clear_error();
+                // Mirror tarantool::sequence::Sequence::find (the crates.io type
+                // keeps its id private, so resolve via the _sequence space's
+                // "name" index directly).
+                let space: tarantool::space::Space = tarantool::space::SystemSpace::Sequence.into();
+                let name_idx = space.index("name").unwrap();
+                match name_idx.get(&(name.as_str(),)) {
+                    Ok(Some(row)) => match row.field::<u32>(0) {
+                        Ok(Some(id)) => Ok(Some(Sequence { id })),
+                        _ => Err(handle_tarantool_error()),
+                    },
+                    Ok(None) => Ok(None),
+                    Err(_) => Err(handle_tarantool_error()),
+                }
+            })
+            .await
+    }
+
     async fn next(&mut self, seq: Sequence) -> Result<i64, BoxError> {
         self.executor()
             .execute(move || {

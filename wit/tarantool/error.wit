@@ -1,0 +1,72 @@
+@since(version = 0.2.0)
+/// Creates copied errors and accesses the current last-error slot.
+interface error {
+
+    use types.{box-error, error-code};
+
+    /// Creates a copied error value.
+    ///
+    /// Corresponds to `box.error.new{ ... }`.
+    ///
+    /// ### Parameters
+    /// - `code`: Raw numeric Tarantool error code. Codes unknown to this WIT
+    ///   package are accepted without remapping.
+    /// - `message`: The error message.
+    ///
+    /// ### Returns
+    /// - A new `box-error` value.
+    @since(version = 0.2.0)
+    new: func(code: error-code, message: string) -> box-error;
+
+    /// Creates a copied error value with a source location.
+    ///
+    /// Corresponds to `box.error.new{ ... }`.
+    ///
+    /// ### Parameters
+    /// - `code`: Raw numeric Tarantool error code. Codes unknown to this WIT
+    ///   package are accepted without remapping.
+    /// - `message`: The error message.
+    /// - `file`: File name.
+    /// - `line`: Line number in file.
+    ///
+    /// ### Returns
+    /// - A new `box-error` value.
+    @since(version = 0.2.0)
+    new-with-location: func(code: error-code, message: string, file: option<string>, line: option<u32>) -> box-error;
+
+    /// Sets the given error as the current "last error".
+    ///
+    /// Corresponds to `box.error.set(err)`.
+    ///
+    /// ### Parameters
+    /// - `err`: The error to set.
+    @since(version = 0.2.0)
+    set: func(err: box-error);
+
+    /// Returns a copy of the last error in the current execution context.
+    ///
+    /// Corresponds to `box.error.last()`.
+    /// Returns `none` if no error is currently set.
+    @since(version = 0.2.0)
+    last: func() -> option<box-error>;
+
+    /// Clears the last error.
+    ///
+    /// Corresponds to `box.error.clear()`.
+    @since(version = 0.2.0)
+    clear: func();
+
+    /// Formats a `box-error` value for diagnostics.
+    ///
+    /// Equivalent to `tostring(err)` in Tarantool.
+    ///
+    /// ### Parameters
+    /// - `err`: The error to stringify.
+    ///
+    /// ### Returns
+    /// - A human-readable string describing the error.
+    @since(version = 0.2.0)
+    to-string: func(err: box-error) -> string;
+}
+
+// SPDX-License-Identifier: BSD-2-Clause
