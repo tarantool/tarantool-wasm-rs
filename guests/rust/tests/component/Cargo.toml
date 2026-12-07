@@ -11,4 +11,4 @@ crate-type = ["cdylib"]
 
 [dependencies]
 tarantool-wasm = { path = "../.." }
-wit-bindgen = "=0.58.0"
+wit-bindgen = "=0.64.0"
