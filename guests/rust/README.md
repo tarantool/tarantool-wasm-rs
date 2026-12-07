@@ -118,7 +118,7 @@ Strip the final component with `wasm-tools strip`, then `wasm-tools validate`.
 
 ## Run tests
 
-Verified tools: Rust 1.96.0 with `wasm32-wasip2`, wit-bindgen 0.58.0,
+Verified tools: Rust 1.96.0 with `wasm32-wasip2`, wit-bindgen 0.64.0,
 wasm-tools 1.261.0 and Tarantool 3.7. With WIT already prepared, native codec tests
 need only Rust; native calls to host imports are unsupported. After building the
 SDK, run from the repository root:
