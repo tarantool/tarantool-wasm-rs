@@ -10,7 +10,7 @@ lazy_static = "1.5.0"
 mlua = { version = "0.12.3", features = ["luajit", "module"] }
 nix = { version = "0.32.0", features = ["signal"] }
 tarantool = { version = "11.0.0", default-features = false }
-tokio = "1.53.1"
+tokio = "1.54.1"
 wasmtime = "51.0.1"
 wasmtime-wasi = "51.0.1"
 wasmtime-wasi-http = "51.0.1"
