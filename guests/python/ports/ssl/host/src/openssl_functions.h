@@ -448,6 +448,10 @@ TWR_FUNCTION(int, X509_STORE_CTX_init, (X509_STORE_CTX * a0, X509_STORE * a1, X5
     (a0, a1, a2, a3))
 TWR_FUNCTION(X509_STORE_CTX *, X509_STORE_CTX_new, (void),
     ())
+TWR_VOID(X509_STORE_CTX_set_cert, (X509_STORE_CTX * a0, X509 * a1),
+         (a0, a1))
+TWR_VOID(X509_STORE_CTX_set_current_cert, (X509_STORE_CTX * a0, X509 * a1),
+         (a0, a1))
 TWR_FUNCTION(int, X509_STORE_add_cert, (X509_STORE * a0, X509 * a1),
     (a0, a1))
 TWR_FUNCTION(int, X509_STORE_add_crl, (X509_STORE * a0, X509_CRL * a1),
