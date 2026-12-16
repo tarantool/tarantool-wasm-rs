@@ -1,14 +1,13 @@
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::VecDeque,
     io,
     pin::Pin,
     sync::{
         atomic::{AtomicUsize, Ordering as AtomicOrdering},
-        mpsc as std_mpsc, Arc, Condvar, Mutex,
+        mpsc as std_mpsc, Arc, Mutex,
     },
     task::{Context, Poll, Waker},
     thread::JoinHandle,
-    time::{Duration, Instant},
 };
 
 use anyhow::{anyhow, Result};
@@ -51,21 +50,11 @@ impl PipeTerminalResult {
     }
 }
 
-pub(crate) enum PipeJoinState {
-    Available(JoinHandle<Result<()>>),
-    Joining(JoinHandle<Result<()>>),
-    Joined(PipeTerminalResult),
-}
-
 pub(crate) struct PipeControlBlock {
     pipe_id: u64,
-    join: Mutex<Option<PipeJoinState>>,
-    join_changed: Condvar,
-    cancel_tx: Mutex<Option<WasmFiberCanceler>>,
+    join: Mutex<Option<JoinHandle<Result<()>>>>,
+    cancel_tx: WasmFiberCanceler,
     endpoints: PipeEndpoints,
-    stdin_writes: OperationGate,
-    stdout_reads: OperationGate,
-    stderr_reads: OperationGate,
     read_any_eof: Mutex<[bool; 2]>,
     terminal: Arc<Mutex<Option<PipeTerminalResult>>>,
 }
@@ -80,118 +69,56 @@ impl PipeControlBlock {
     ) -> Arc<Self> {
         Arc::new(Self {
             pipe_id,
-            join: Mutex::new(Some(PipeJoinState::Available(join_handle))),
-            join_changed: Condvar::new(),
-            cancel_tx: Mutex::new(Some(cancel_tx)),
+            join: Mutex::new(Some(join_handle)),
+            cancel_tx,
             endpoints,
-            stdin_writes: OperationGate::default(),
-            stdout_reads: OperationGate::default(),
-            stderr_reads: OperationGate::default(),
             read_any_eof: Mutex::new([false, false]),
             terminal,
         })
     }
 
-    pub(crate) fn wait_join(self: &Arc<Self>, timeout: Option<Duration>) -> Result<()> {
-        let deadline = timeout.map(|duration| Instant::now() + duration);
-        let mut state = self.join.lock().unwrap();
-        loop {
-            match state.as_ref() {
-                Some(PipeJoinState::Available(_)) => {
-                    let Some(PipeJoinState::Available(handle)) = state.take() else {
-                        unreachable!()
-                    };
-                    *state = Some(PipeJoinState::Joining(handle));
-                    continue;
-                }
-                Some(PipeJoinState::Joining(handle)) if handle.is_finished() => {
-                    let Some(PipeJoinState::Joining(handle)) = state.take() else {
-                        unreachable!()
-                    };
-                    let terminal = match handle.join() {
-                        Err(_) => {
-                            PipeTerminalResult::RuntimeError("pipe worker thread panicked".into())
-                        }
-                        Ok(_) => self.terminal.lock().unwrap().clone().unwrap_or_else(|| {
-                            PipeTerminalResult::RuntimeError(
-                                "pipe worker did not publish a terminal result".into(),
-                            )
-                        }),
-                    };
-                    *state = Some(PipeJoinState::Joined(terminal.clone()));
-                    self.join_changed.notify_all();
-                    return terminal.into_result();
-                }
-                Some(PipeJoinState::Joined(result)) => return result.clone().into_result(),
-                Some(PipeJoinState::Joining(_)) => {}
-                None => return Err(anyhow!("pipe join state is unavailable")),
-            }
-            let poll = Duration::from_millis(1);
-            let wait = match deadline {
-                None => poll,
-                Some(deadline) => deadline
-                    .checked_duration_since(Instant::now())
-                    .ok_or_else(|| anyhow!("pipe join timed out"))?
-                    .min(poll),
-            };
-            if is_tx_thread() {
-                drop(state);
-                fiber::sleep(wait);
-                state = self.join.lock().unwrap();
-            } else {
-                state = self.join_changed.wait_timeout(state, wait).unwrap().0;
-            }
-        }
+    fn is_finished(&self) -> bool {
+        self.join
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(JoinHandle::is_finished)
     }
 
-    pub(crate) fn wait_join_for_cleanup(self: &Arc<Self>) -> Result<()> {
-        let result = self.wait_join(None);
-        match self.joined_snapshot() {
-            Some(PipeTerminalResult::RuntimeError(message)) => Err(anyhow!(message)),
-            Some(
-                PipeTerminalResult::Success
-                | PipeTerminalResult::GuestError(_)
-                | PipeTerminalResult::Canceled,
-            ) => Ok(()),
-            None => result,
+    // Only shutdown may join a worker that has not yet returned.
+    fn join(&self) -> PipeTerminalResult {
+        let mut handle = self.join.lock().unwrap();
+        if let Some(worker) = handle.take() {
+            if worker.join().is_err() {
+                *self.terminal.lock().unwrap() = Some(PipeTerminalResult::RuntimeError(
+                    "pipe worker thread panicked".into(),
+                ));
+            }
+        }
+        self.terminal.lock().unwrap().clone().unwrap_or_else(|| {
+            PipeTerminalResult::RuntimeError("pipe worker did not publish a terminal result".into())
+        })
+    }
+
+    pub(crate) fn wait_join_for_cleanup(&self) -> Result<()> {
+        match self.join() {
+            PipeTerminalResult::RuntimeError(message) => Err(anyhow!(message)),
+            _ => Ok(()),
         }
     }
 
     pub(crate) fn cancel(&self) {
         // Latch cancellation before closing stdin can wake a waiting guest.
         if self.terminal.lock().unwrap().is_none() {
-            if let Some(cancel_tx) = self.cancel_tx.lock().unwrap().as_ref() {
-                cancel_tx.request();
-            }
+            self.cancel_tx.request();
         }
         self.endpoints.stdin.close();
     }
 
-    pub(crate) fn close_streams(&self, discard: bool) {
+    fn close_streams(&self) {
         self.endpoints.stdin.close();
-        if discard {
-            self.endpoints.stdout.discard_and_close();
-            self.endpoints.stderr.discard_and_close();
-        }
-    }
-
-    pub(crate) fn is_alive(&self) -> bool {
-        if self.terminal.lock().unwrap().is_some() || self.endpoints.outputs_closed() {
-            return false;
-        }
-        match self.join.lock().unwrap().as_ref() {
-            Some(PipeJoinState::Available(handle) | PipeJoinState::Joining(handle)) => {
-                !handle.is_finished()
-            }
-            Some(PipeJoinState::Joined(_)) | None => false,
-        }
-    }
-
-    fn joined_snapshot(&self) -> Option<PipeTerminalResult> {
-        match self.join.lock().unwrap().as_ref() {
-            Some(PipeJoinState::Joined(result)) => Some(result.clone()),
-            _ => None,
-        }
+        self.endpoints.stdout.discard_and_close();
+        self.endpoints.stderr.discard_and_close();
     }
 }
 
@@ -207,78 +134,38 @@ impl WasmPipeProcess {
         self.control.pipe_id
     }
 
-    pub(crate) fn write(&self, data: Vec<u8>, timeout: Option<Duration>) -> Result<()> {
-        let deadline = deadline(timeout);
-        let _guard = self.control.stdin_writes.acquire(deadline)?;
-        self.control
-            .endpoints
-            .stdin
-            .write(data, remaining(deadline)?)
+    pub(crate) fn try_write(&self, data: &[u8]) -> Result<bool> {
+        self.control.endpoints.stdin.try_write(data)
     }
 
-    pub(crate) fn read(
+    pub(crate) fn try_read(
         &self,
         stream: PipeStream,
         max_bytes: usize,
-        timeout: Option<Duration>,
-    ) -> Result<(Vec<u8>, bool)> {
-        let deadline = deadline(timeout);
+    ) -> Result<Option<(Bytes, bool)>> {
         match stream {
-            PipeStream::Stdout => {
-                let _guard = self.control.stdout_reads.acquire(deadline)?;
-                self.control
-                    .endpoints
-                    .stdout
-                    .read(max_bytes, remaining(deadline)?)
-            }
-            PipeStream::Stderr => {
-                let _guard = self.control.stderr_reads.acquire(deadline)?;
-                self.control
-                    .endpoints
-                    .stderr
-                    .read(max_bytes, remaining(deadline)?)
-            }
+            PipeStream::Stdout => self.control.endpoints.stdout.try_read(max_bytes),
+            PipeStream::Stderr => self.control.endpoints.stderr.try_read(max_bytes),
         }
     }
 
-    pub(crate) fn read_any(
+    pub(crate) fn try_read_any(
         &self,
         max_bytes: usize,
-        timeout: Option<Duration>,
-    ) -> Result<(Option<PipeStream>, Vec<u8>, bool)> {
-        if max_bytes == 0 {
-            return Err(anyhow!("max_bytes must be greater than zero"));
-        }
-        let deadline = deadline(timeout);
-        let _stdout = self.control.stdout_reads.acquire(deadline)?;
-        let _stderr = self.control.stderr_reads.acquire(deadline)?;
-        let mut generation = self.control.endpoints.output_change.generation();
-        loop {
-            let mut eof = self.control.read_any_eof.lock().unwrap();
-            for (index, stream, reader) in [
-                (0, PipeStream::Stdout, &self.control.endpoints.stdout),
-                (1, PipeStream::Stderr, &self.control.endpoints.stderr),
-            ] {
-                if eof[index] {
-                    continue;
-                }
-                if let Some((data, at_eof)) = reader.try_read(max_bytes)? {
-                    if at_eof {
-                        eof[index] = true;
-                    }
-                    return Ok((Some(stream), data, at_eof));
+    ) -> Result<Option<(Option<PipeStream>, Bytes, bool)>> {
+        let mut eof = self.control.read_any_eof.lock().unwrap();
+        for (index, stream) in [PipeStream::Stdout, PipeStream::Stderr]
+            .into_iter()
+            .enumerate()
+        {
+            if !eof[index] {
+                if let Some((data, at_eof)) = self.try_read(stream, max_bytes)? {
+                    eof[index] = at_eof;
+                    return Ok(Some((Some(stream), data, at_eof)));
                 }
             }
-            if eof[0] && eof[1] {
-                return Ok((None, Vec::new(), true));
-            }
-            drop(eof);
-            generation = self
-                .control
-                .endpoints
-                .output_change
-                .wait(generation, deadline)?;
         }
+        Ok((eof[0] && eof[1]).then_some((None, Bytes::new(), true)))
     }
 
     pub(crate) fn close_stdin(&self) {
@@ -289,112 +176,32 @@ impl WasmPipeProcess {
         self.control.cancel();
     }
 
-    pub(crate) fn join(&self, timeout: Option<Duration>) -> Result<()> {
-        let result = self.control.wait_join(timeout);
-        if self.control.joined_snapshot().is_some() {
-            runtime_state.pipes.write().unwrap().remove(&self.id());
+    pub(crate) fn try_join(&self, close: bool) -> Result<bool> {
+        if !self.control.is_finished() {
+            return Ok(false);
         }
-        result
-    }
-
-    pub(crate) fn close(&self, timeout: Option<Duration>) -> Result<()> {
-        self.control.cancel();
-        let result = self.control.wait_join(timeout);
-        let Some(terminal) = self.control.joined_snapshot() else {
-            return result;
-        };
-        self.control.close_streams(true);
+        let result = self.control.join();
         runtime_state.pipes.write().unwrap().remove(&self.id());
-        match terminal {
-            PipeTerminalResult::RuntimeError(message) => Err(anyhow!(message)),
-            PipeTerminalResult::Success
-            | PipeTerminalResult::GuestError(_)
-            | PipeTerminalResult::Canceled => Ok(()),
+        if close {
+            self.control.close_streams();
+            if let PipeTerminalResult::RuntimeError(message) = result {
+                return Err(anyhow!(message));
+            }
+        } else {
+            result.into_result()?;
         }
+        Ok(true)
     }
 
     pub(crate) fn is_alive(&self) -> bool {
-        self.control.is_alive()
+        !self.control.is_finished()
+            && self.control.terminal.lock().unwrap().is_none()
+            && !self.control.endpoints.outputs_closed()
     }
 
     pub(crate) fn abandon(&self) {
-        self.control.close_streams(true);
+        self.control.close_streams();
         self.control.cancel();
-    }
-}
-
-fn deadline(timeout: Option<Duration>) -> Option<Instant> {
-    timeout.map(|timeout| Instant::now() + timeout)
-}
-
-fn remaining(deadline: Option<Instant>) -> Result<Option<Duration>> {
-    deadline
-        .map(|deadline| {
-            deadline
-                .checked_duration_since(Instant::now())
-                .ok_or_else(|| anyhow!("pipe operation timed out"))
-        })
-        .transpose()
-}
-
-#[derive(Default)]
-struct GateState {
-    next: u64,
-    serving: u64,
-    canceled: BTreeSet<u64>,
-}
-
-#[derive(Default)]
-struct OperationGate {
-    state: Mutex<GateState>,
-    changed: Condvar,
-}
-
-struct OperationGuard<'a> {
-    gate: &'a OperationGate,
-}
-
-impl OperationGate {
-    fn acquire(&self, deadline: Option<Instant>) -> Result<OperationGuard<'_>> {
-        let mut state = self.state.lock().unwrap();
-        let ticket = state.next;
-        state.next += 1;
-        loop {
-            if ticket == state.serving {
-                return Ok(OperationGuard { gate: self });
-            }
-            state = match deadline {
-                None => self.changed.wait(state).unwrap(),
-                Some(deadline) => {
-                    let Some(wait) = deadline.checked_duration_since(Instant::now()) else {
-                        state.canceled.insert(ticket);
-                        return Err(anyhow!("pipe operation timed out"));
-                    };
-                    let (next_state, timeout) = self.changed.wait_timeout(state, wait).unwrap();
-                    state = next_state;
-                    if timeout.timed_out() && ticket != state.serving {
-                        state.canceled.insert(ticket);
-                        return Err(anyhow!("pipe operation timed out"));
-                    }
-                    state
-                }
-            };
-        }
-    }
-}
-
-impl Drop for OperationGuard<'_> {
-    fn drop(&mut self) {
-        let mut state = self.gate.state.lock().unwrap();
-        state.serving += 1;
-        loop {
-            let serving = state.serving;
-            if !state.canceled.remove(&serving) {
-                break;
-            }
-            state.serving += 1;
-        }
-        self.gate.changed.notify_all();
     }
 }
 
@@ -502,35 +309,13 @@ pub fn tt_wasm_pipe_spawn(
 }
 
 pub(crate) fn reap_finished_pipes() {
-    let entries = runtime_state
-        .pipes
-        .read()
-        .unwrap()
-        .iter()
-        .map(|(id, entry)| (*id, Arc::clone(entry)))
-        .collect::<Vec<_>>();
-    let mut reaped = Vec::new();
-    for (id, entry) in entries {
-        let finished = match entry.join.lock().unwrap().as_ref() {
-            Some(PipeJoinState::Joined(_)) => true,
-            Some(PipeJoinState::Available(handle) | PipeJoinState::Joining(handle)) => {
-                handle.is_finished()
-            }
-            None => false,
-        };
-        if finished {
-            let _ = entry.wait_join(Some(Duration::ZERO));
-            if entry.joined_snapshot().is_some() {
-                reaped.push(id);
-            }
+    runtime_state.pipes.write().unwrap().retain(|_, entry| {
+        if !entry.is_finished() {
+            return true;
         }
-    }
-    if !reaped.is_empty() {
-        let mut registry = runtime_state.pipes.write().unwrap();
-        for id in reaped {
-            registry.remove(&id);
-        }
-    }
+        entry.join();
+        false
+    });
 }
 
 fn wake_all(wakers: Vec<Waker>) {
@@ -558,115 +343,14 @@ struct QueueState {
 struct ByteQueue {
     capacity: usize,
     state: Mutex<QueueState>,
-    readable: Condvar,
-    writable: Condvar,
-    change: Arc<PipeChange>,
 }
 
 impl ByteQueue {
-    fn new(capacity: usize, change: Arc<PipeChange>) -> Arc<Self> {
+    fn new(capacity: usize) -> Arc<Self> {
         Arc::new(Self {
             capacity,
             state: Mutex::new(QueueState::default()),
-            readable: Condvar::new(),
-            writable: Condvar::new(),
-            change,
         })
-    }
-
-    fn deadline(timeout: Option<Duration>) -> Option<Instant> {
-        timeout.map(|duration| Instant::now() + duration)
-    }
-
-    fn wait<'a>(
-        condvar: &Condvar,
-        guard: std::sync::MutexGuard<'a, QueueState>,
-        deadline: Option<Instant>,
-    ) -> Result<std::sync::MutexGuard<'a, QueueState>> {
-        match deadline {
-            None => Ok(condvar.wait(guard).unwrap()),
-            Some(deadline) => {
-                let now = Instant::now();
-                if now >= deadline {
-                    return Err(anyhow!("pipe operation timed out"));
-                }
-                let (guard, result) = condvar.wait_timeout(guard, deadline - now).unwrap();
-                if result.timed_out() {
-                    Err(anyhow!("pipe operation timed out"))
-                } else {
-                    Ok(guard)
-                }
-            }
-        }
-    }
-
-    fn write_atomic(&self, bytes: Bytes, timeout: Option<Duration>) -> Result<()> {
-        if bytes.len() > self.capacity {
-            return Err(anyhow!(
-                "pipe write of {} bytes exceeds capacity {}",
-                bytes.len(),
-                self.capacity
-            ));
-        }
-        if bytes.is_empty() {
-            return Ok(());
-        }
-
-        let deadline = Self::deadline(timeout);
-        let mut state = self.state.lock().unwrap();
-        loop {
-            if state.consumer_closed {
-                return Err(anyhow!("pipe reader is closed"));
-            }
-            if state.producer_closed {
-                return Err(anyhow!("pipe writer is closed"));
-            }
-            if self.capacity - state.bytes >= bytes.len() {
-                state.bytes += bytes.len();
-                state.chunks.push_back(bytes);
-                let wakers = std::mem::take(&mut state.read_wakers);
-                self.readable.notify_all();
-                self.change.notify();
-                drop(state);
-                wake_all(wakers);
-                return Ok(());
-            }
-            state = Self::wait(&self.writable, state, deadline)?;
-        }
-    }
-
-    fn read_blocking(
-        &self,
-        max_bytes: usize,
-        timeout: Option<Duration>,
-    ) -> Result<(Vec<u8>, bool)> {
-        if max_bytes == 0 {
-            return Err(anyhow!("max_bytes must be greater than zero"));
-        }
-        let deadline = Self::deadline(timeout);
-        let mut state = self.state.lock().unwrap();
-        loop {
-            if let Some(mut chunk) = state.chunks.pop_front() {
-                let size = max_bytes.min(chunk.len());
-                let data = chunk.split_to(size);
-                if !chunk.is_empty() {
-                    state.chunks.push_front(chunk);
-                }
-                state.bytes -= data.len();
-                let wakers = std::mem::take(&mut state.write_wakers);
-                self.writable.notify_all();
-                drop(state);
-                wake_all(wakers);
-                return Ok((data.to_vec(), false));
-            }
-            if state.producer_closed {
-                return Ok((Vec::new(), true));
-            }
-            if state.consumer_closed {
-                return Err(anyhow!("pipe reader is closed"));
-            }
-            state = Self::wait(&self.readable, state, deadline)?;
-        }
     }
 
     fn close_producer(&self) {
@@ -677,29 +361,21 @@ impl ByteQueue {
         state.producer_closed = true;
         let read_wakers = std::mem::take(&mut state.read_wakers);
         let write_wakers = std::mem::take(&mut state.write_wakers);
-        self.readable.notify_all();
-        self.writable.notify_all();
-        self.change.notify();
         drop(state);
         wake_all(read_wakers);
         wake_all(write_wakers);
     }
 
-    fn close_consumer(&self, discard: bool) {
+    fn close_consumer(&self) {
         let mut state = self.state.lock().unwrap();
         if state.consumer_closed {
             return;
         }
         state.consumer_closed = true;
-        if discard {
-            state.chunks.clear();
-            state.bytes = 0;
-        }
+        state.chunks.clear();
+        state.bytes = 0;
         let read_wakers = std::mem::take(&mut state.read_wakers);
         let write_wakers = std::mem::take(&mut state.write_wakers);
-        self.readable.notify_all();
-        self.writable.notify_all();
-        self.change.notify();
         drop(state);
         wake_all(read_wakers);
         wake_all(write_wakers);
@@ -714,7 +390,6 @@ impl ByteQueue {
             }
             state.bytes -= data.len();
             let wakers = std::mem::take(&mut state.write_wakers);
-            self.writable.notify_all();
             drop(state);
             wake_all(wakers);
             return Ok(data);
@@ -756,8 +431,6 @@ impl ByteQueue {
                 state.chunks.push_back(bytes.clone());
             }
             let wakers = std::mem::take(&mut state.read_wakers);
-            self.readable.notify_all();
-            self.change.notify();
             drop(state);
             wake_all(wakers);
             Poll::Ready(Ok(()))
@@ -772,8 +445,33 @@ pub(crate) struct PipeWriter {
 }
 
 impl PipeWriter {
-    pub(crate) fn write(&self, data: Vec<u8>, timeout: Option<Duration>) -> Result<()> {
-        self.queue.write_atomic(Bytes::from(data), timeout)
+    fn try_write(&self, data: &[u8]) -> Result<bool> {
+        if data.len() > self.queue.capacity {
+            return Err(anyhow!(
+                "pipe write of {} bytes exceeds capacity {}",
+                data.len(),
+                self.queue.capacity
+            ));
+        }
+        if data.is_empty() {
+            return Ok(true);
+        }
+        let mut state = self.queue.state.lock().unwrap();
+        if state.consumer_closed {
+            return Err(anyhow!("pipe reader is closed"));
+        }
+        if state.producer_closed {
+            return Err(anyhow!("pipe writer is closed"));
+        }
+        if self.queue.capacity - state.bytes < data.len() {
+            return Ok(false);
+        }
+        state.bytes += data.len();
+        state.chunks.push_back(Bytes::copy_from_slice(data));
+        let wakers = std::mem::take(&mut state.read_wakers);
+        drop(state);
+        wake_all(wakers);
+        Ok(true)
     }
 
     pub(crate) fn close(&self) {
@@ -787,23 +485,15 @@ pub(crate) struct PipeReader {
 }
 
 impl PipeReader {
-    pub(crate) fn read(
-        &self,
-        max_bytes: usize,
-        timeout: Option<Duration>,
-    ) -> Result<(Vec<u8>, bool)> {
-        self.queue.read_blocking(max_bytes, timeout)
-    }
-
     pub(crate) fn discard_and_close(&self) {
-        self.queue.close_consumer(true);
+        self.queue.close_consumer();
     }
 
     fn producer_closed(&self) -> bool {
         self.queue.state.lock().unwrap().producer_closed
     }
 
-    fn try_read(&self, max_bytes: usize) -> Result<Option<(Vec<u8>, bool)>> {
+    fn try_read(&self, max_bytes: usize) -> Result<Option<(Bytes, bool)>> {
         let mut state = self.queue.state.lock().unwrap();
         if let Some(mut chunk) = state.chunks.pop_front() {
             let data = chunk.split_to(max_bytes.min(chunk.len()));
@@ -812,13 +502,12 @@ impl PipeReader {
             }
             state.bytes -= data.len();
             let wakers = std::mem::take(&mut state.write_wakers);
-            self.queue.writable.notify_all();
             drop(state);
             wake_all(wakers);
-            return Ok(Some((data.to_vec(), false)));
+            return Ok(Some((data, false)));
         }
         if state.producer_closed {
-            Ok(Some((Vec::new(), true)))
+            Ok(Some((Bytes::new(), true)))
         } else if state.consumer_closed {
             Err(anyhow!("pipe reader is closed"))
         } else {
@@ -837,7 +526,6 @@ pub(crate) struct PipeEndpoints {
     pub(crate) stdin: PipeWriter,
     pub(crate) stdout: PipeReader,
     pub(crate) stderr: PipeReader,
-    output_change: Arc<PipeChange>,
 }
 
 impl PipeEndpoints {
@@ -847,11 +535,9 @@ impl PipeEndpoints {
 }
 
 pub(crate) fn bounded_stdio(capacity: usize) -> (PipeWasiStreams, PipeEndpoints) {
-    let stdin_change = Arc::new(PipeChange::default());
-    let output_change = Arc::new(PipeChange::default());
-    let stdin = ByteQueue::new(capacity, stdin_change);
-    let stdout = ByteQueue::new(capacity, Arc::clone(&output_change));
-    let stderr = ByteQueue::new(capacity, Arc::clone(&output_change));
+    let stdin = ByteQueue::new(capacity);
+    let stdout = ByteQueue::new(capacity);
+    let stderr = ByteQueue::new(capacity);
     let stdout_producer = PipeProducer::new(Arc::clone(&stdout));
     let stderr_producer = PipeProducer::new(Arc::clone(&stderr));
     (
@@ -864,47 +550,8 @@ pub(crate) fn bounded_stdio(capacity: usize) -> (PipeWasiStreams, PipeEndpoints)
             stdin: PipeWriter { queue: stdin },
             stdout: PipeReader { queue: stdout },
             stderr: PipeReader { queue: stderr },
-            output_change,
         },
     )
-}
-
-#[derive(Default)]
-struct PipeChange {
-    generation: Mutex<u64>,
-    changed: Condvar,
-}
-
-impl PipeChange {
-    fn generation(&self) -> u64 {
-        *self.generation.lock().unwrap()
-    }
-
-    fn notify(&self) {
-        let mut generation = self.generation.lock().unwrap();
-        *generation = generation.wrapping_add(1);
-        self.changed.notify_all();
-    }
-
-    fn wait(&self, observed: u64, deadline: Option<Instant>) -> Result<u64> {
-        let mut generation = self.generation.lock().unwrap();
-        while *generation == observed {
-            generation = match deadline {
-                None => self.changed.wait(generation).unwrap(),
-                Some(deadline) => {
-                    let Some(wait) = deadline.checked_duration_since(Instant::now()) else {
-                        return Err(anyhow!("pipe operation timed out"));
-                    };
-                    let (next, timeout) = self.changed.wait_timeout(generation, wait).unwrap();
-                    if timeout.timed_out() && *next == observed {
-                        return Err(anyhow!("pipe operation timed out"));
-                    }
-                    next
-                }
-            };
-        }
-        Ok(*generation)
-    }
 }
 
 impl PipeWasiStreams {
@@ -1135,8 +782,6 @@ impl AsyncWrite for PipeAsyncWriter {
         state.bytes += size;
         state.chunks.push_back(Bytes::copy_from_slice(&buf[..size]));
         let wakers = std::mem::take(&mut state.read_wakers);
-        self.0.queue.readable.notify_all();
-        self.0.queue.change.notify();
         drop(state);
         wake_all(wakers);
         Poll::Ready(Ok(size))
@@ -1192,9 +837,9 @@ mod tests {
             drop(stdin);
             drop(stderr);
 
-            let (first, first_eof) = endpoints.stdout.read(8, None).unwrap();
-            let (second, second_eof) = endpoints.stdout.read(8, None).unwrap();
-            let (tail, tail_eof) = endpoints.stdout.read(8, None).unwrap();
+            let (first, first_eof) = endpoints.stdout.try_read(8).unwrap().unwrap();
+            let (second, second_eof) = endpoints.stdout.try_read(8).unwrap().unwrap();
+            let (tail, tail_eof) = endpoints.stdout.try_read(8).unwrap().unwrap();
             assert!(!first_eof);
             assert!(!second_eof);
             assert!(tail_eof);
@@ -1204,7 +849,7 @@ mod tests {
             // but each write must remain an intact queue chunk.
             let mut chunks = vec![first, second];
             chunks.sort();
-            assert_eq!(chunks, vec![b"AAAA".to_vec(), b"BBBB".to_vec()]);
+            assert_eq!(chunks, vec!["AAAA", "BBBB"]);
         });
     }
 
@@ -1215,7 +860,7 @@ mod tests {
             let mut a = streams.stdin.p2_stream();
             let mut b = streams.stdin.p2_stream();
 
-            endpoints.stdin.write(b"abcdef".to_vec(), None).unwrap();
+            assert!(endpoints.stdin.try_write(b"abcdef").unwrap());
             a.ready().await;
             b.ready().await;
             assert_eq!(a.read(2).unwrap(), Bytes::from_static(b"ab"));
@@ -1231,23 +876,12 @@ mod tests {
     }
 
     #[test]
-    fn host_atomic_write_timeout_accepts_no_bytes() {
+    fn blocked_write_accepts_no_bytes() {
         let (_streams, endpoints) = bounded_stdio(4);
-        endpoints.stdin.write(b"full".to_vec(), None).unwrap();
-
-        let error = endpoints
-            .stdin
-            .write(b"x".to_vec(), Some(Duration::from_millis(5)))
-            .unwrap_err();
-        assert!(error.to_string().contains("timed out"));
-
-        let (data, eof) = endpoints.stdin.queue.read_blocking(4, None).unwrap();
-        assert_eq!(data, b"full");
-        assert!(!eof);
-        endpoints.stdin.close();
-        let (tail, eof) = endpoints.stdin.queue.read_blocking(4, None).unwrap();
-        assert!(tail.is_empty());
-        assert!(eof);
+        assert!(endpoints.stdin.try_write(b"abc").unwrap());
+        assert!(!endpoints.stdin.try_write(b"de").unwrap());
+        assert_eq!(endpoints.stdin.queue.try_read(4).unwrap(), "abc");
+        assert!(endpoints.stdin.try_write(b"de").unwrap());
     }
 
     #[test]
@@ -1268,22 +902,21 @@ mod tests {
             drop(stdin);
             drop(stderr);
 
-            let (data, eof) = endpoints.stdout.read(8, None).unwrap();
-            assert_eq!(data, b"tail");
+            let (data, eof) = endpoints.stdout.try_read(8).unwrap().unwrap();
+            assert_eq!(data, "tail");
             assert!(!eof);
-            let (data, eof) = endpoints.stdout.read(8, None).unwrap();
+            let (data, eof) = endpoints.stdout.try_read(8).unwrap().unwrap();
             assert!(data.is_empty());
             assert!(eof);
         });
     }
 
     #[test]
-    fn join_timeout_leaves_joining_state_retryable_and_caches_result() {
+    fn join_caches_result_after_worker_exits() {
         let (_streams, endpoints) = bounded_stdio(8);
         let terminal = Arc::new(Mutex::new(None));
         let worker_terminal = Arc::clone(&terminal);
         let worker = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
             *worker_terminal.lock().unwrap() =
                 Some(PipeTerminalResult::GuestError("guest failed".into()));
             Ok(())
@@ -1292,29 +925,12 @@ mod tests {
         let cancel_tx = WasmFiberCanceler::for_test(cancel_sender);
         let control = PipeControlBlock::new(1, worker, cancel_tx, endpoints, terminal);
 
-        let timeout = control
-            .wait_join(Some(Duration::from_millis(1)))
-            .unwrap_err();
-        assert!(timeout.to_string().contains("timed out"));
-        assert!(matches!(
-            control.join.lock().unwrap().as_ref(),
-            Some(PipeJoinState::Joining(_))
-        ));
-
-        let first = control
-            .wait_join(Some(Duration::from_secs(1)))
-            .unwrap_err()
-            .to_string();
-        let second = control
-            .wait_join(Some(Duration::ZERO))
-            .unwrap_err()
-            .to_string();
-        assert_eq!(first, "guest failed");
-        assert_eq!(second, first);
-        assert!(matches!(
-            control.join.lock().unwrap().as_ref(),
-            Some(PipeJoinState::Joined(PipeTerminalResult::GuestError(message)))
-                if message == "guest failed"
-        ));
+        for _ in 0..2 {
+            assert_eq!(
+                control.join().into_result().unwrap_err().to_string(),
+                "guest failed"
+            );
+            assert!(control.is_finished());
+        }
     }
 }
