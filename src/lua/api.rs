@@ -20,8 +20,8 @@ use crate::runtime::tarantool_wasm::{
     tt_wasm_bind_instance, tt_wasm_close_session, tt_wasm_drop_module, tt_wasm_export_names,
     tt_wasm_interpreter_call, tt_wasm_interpreter_exec, tt_wasm_interpreter_key,
     tt_wasm_load_module, tt_wasm_open_session, tt_wasm_pipe_spawn, tt_wasm_precompile_component,
-    tt_wasm_run_module, tt_wasm_stats, PipeStream, WasmCallHandle, WasmInstanceTarget,
-    WasmPipeProcess, WasmRunHandle, WorkerResultReceiver, DEFAULT_PIPE_CAPACITY, MAX_PIPE_CAPACITY,
+    tt_wasm_run_module, tt_wasm_stats, PipeStream, WasmInstanceTarget, WasmPipeProcess,
+    WasmRunHandle, WorkerResultReceiver, DEFAULT_PIPE_CAPACITY, MAX_PIPE_CAPACITY,
 };
 
 use super::args::{
@@ -44,109 +44,46 @@ impl FromLua for WasmJoinHandle {
     }
 }
 
-struct LuaCallState {
-    handle: Option<WasmCallHandle<RmpvValue>>,
-    result: Option<Result<RmpvValue>>,
-}
-
-struct LuaCallHandle(Mutex<LuaCallState>);
+struct LuaCallHandle(Option<WorkerResultReceiver<RmpvValue>>);
 
 impl LuaUserData for LuaCallHandle {
     fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("ready", |_, this, ()| {
-            this.0
-                .lock()
-                .map_err(|_| LuaError::runtime("call state lock poisoned"))?
-                .handle
-                .as_ref()
-                .ok_or_else(|| LuaError::runtime("call result already awaited"))?
-                .ready_or_subscribe()
-                .map_err(LuaError::runtime)
+            Ok(this.0.as_ref().is_some_and(WorkerResultReceiver::is_ready))
         });
-        methods.add_method("wait", |_, this, ()| {
-            let handle = this
-                .0
-                .lock()
-                .map_err(|_| LuaError::runtime("call state lock poisoned"))?
-                .handle
-                .take()
-                .ok_or_else(|| LuaError::runtime("call result already awaited"))?;
-            let result = wait_for_call(handle);
-            this.0
-                .lock()
-                .map_err(|_| LuaError::runtime("call state lock poisoned"))?
-                .result = Some(result);
-            Ok(true)
-        });
-        methods.add_method("take", |lua, this, ()| {
+        methods.add_method_mut("take", |lua, this, ()| {
             let result = this
                 .0
-                .lock()
-                .map_err(|_| LuaError::runtime("call state lock poisoned"))?
-                .result
                 .take()
-                .ok_or_else(|| LuaError::runtime("call result is not ready"))?
+                .ok_or_else(|| LuaError::runtime("call result already taken"))?
+                .recv_ready()
                 .map_err(LuaError::runtime)?;
             from_rmpv(lua, &result)
         });
     }
 }
 
-struct LuaBatchState {
-    handle: Option<WasmCallHandle<Vec<RmpvValue>>>,
-    result: Option<Result<Vec<RmpvValue>>>,
-}
-
-struct LuaBatchHandle(Mutex<LuaBatchState>);
+struct LuaBatchHandle(Option<WorkerResultReceiver<Vec<RmpvValue>>>);
 
 impl LuaUserData for LuaBatchHandle {
     fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("ready", |_, this, ()| {
-            this.0
-                .lock()
-                .map_err(|_| LuaError::runtime("batch state lock poisoned"))?
-                .handle
-                .as_ref()
-                .ok_or_else(|| LuaError::runtime("batch result already awaited"))?
-                .ready_or_subscribe()
-                .map_err(LuaError::runtime)
+            Ok(this.0.as_ref().is_some_and(WorkerResultReceiver::is_ready))
         });
-        methods.add_method("wait", |_, this, ()| {
-            let handle = this
-                .0
-                .lock()
-                .map_err(|_| LuaError::runtime("batch state lock poisoned"))?
-                .handle
-                .take()
-                .ok_or_else(|| LuaError::runtime("batch result already awaited"))?;
-            let result = wait_for_call(handle);
-            this.0
-                .lock()
-                .map_err(|_| LuaError::runtime("batch state lock poisoned"))?
-                .result = Some(result);
-            Ok(true)
-        });
-        methods.add_method("take", |lua, this, ()| {
+        methods.add_method_mut("take", |lua, this, ()| {
             let values = this
                 .0
-                .lock()
-                .map_err(|_| LuaError::runtime("batch state lock poisoned"))?
-                .result
                 .take()
-                .ok_or_else(|| LuaError::runtime("batch result is not ready"))?
+                .ok_or_else(|| LuaError::runtime("batch result already taken"))?
+                .recv_ready()
                 .map_err(LuaError::runtime)?;
             let results = lua.create_table()?;
             for (index, value) in values.into_iter().enumerate() {
                 results.set(index + 1, from_rmpv(lua, &value)?)?;
             }
-            Ok(LuaValue::Table(results))
+            Ok(results)
         });
     }
-}
-
-fn wait_for_call<T: Send + 'static>(handle: WasmCallHandle<T>) -> Result<T> {
-    debug_assert_tx_thread();
-    handle.join()
 }
 
 struct LuaPipeProcess(WasmPipeProcess);
@@ -433,7 +370,7 @@ fn finish_run(_: &Lua, mut handle: WasmJoinHandle) -> LuaResult<bool> {
 }
 
 fn run_is_finished(_: &Lua, handle: LuaUserDataRef<WasmJoinHandle>) -> LuaResult<bool> {
-    handle.0.ready_or_subscribe().map_err(LuaError::runtime)
+    Ok(handle.0.is_ready())
 }
 
 fn request_run_cancel(_: &Lua, handle: LuaUserDataRef<WasmJoinHandle>) -> LuaResult<bool> {
@@ -525,12 +462,7 @@ fn call_start(lua: &Lua, args: LuaMultiValue) -> LuaResult<LuaCallHandle> {
         .collect::<Result<Vec<_>, _>>()?;
 
     start_wasm_call_function(module_uid, interface, func, rmp_args)
-        .map(|handle| {
-            LuaCallHandle(Mutex::new(LuaCallState {
-                handle: Some(handle),
-                result: None,
-            }))
-        })
+        .map(|receiver| LuaCallHandle(Some(receiver)))
         .map_err(mlua::Error::external)
 }
 
@@ -542,67 +474,8 @@ fn batch_start(lua: &Lua, args: LuaMultiValue) -> LuaResult<LuaBatchHandle> {
     let calls = parse_batch_calls(lua, calls_tbl)?;
 
     start_wasm_call_functions(module_uid, calls)
-        .map(|handle| {
-            LuaBatchHandle(Mutex::new(LuaBatchState {
-                handle: Some(handle),
-                result: None,
-            }))
-        })
+        .map(|receiver| LuaBatchHandle(Some(receiver)))
         .map_err(mlua::Error::external)
-}
-
-fn create_async_execution_functions(
-    lua: &Lua,
-) -> LuaResult<(LuaFunction, LuaFunction, LuaFunction, LuaFunction)> {
-    let call_start = lua.create_function(call_start)?;
-    let batch_start = lua.create_function(batch_start)?;
-    let finish_run = lua.create_function(finish_run)?;
-    let run_is_finished = lua.create_function(run_is_finished)?;
-    let request_run_cancel = lua.create_function(request_run_cancel)?;
-    lua.load(
-        r#"
-        local call_start, batch_start, finish_run, run_is_finished,
-            request_run_cancel = ...
-        local fiber = require('fiber')
-
-        local function await(handle)
-            while not handle:ready() do
-                fiber.yield()
-            end
-            handle:wait()
-            return handle:take()
-        end
-
-        local function call(...)
-            return await(call_start(...))
-        end
-
-        local function batch(...)
-            return await(batch_start(...))
-        end
-
-        local function join(handle)
-            while not run_is_finished(handle) do
-                fiber.yield()
-            end
-            return finish_run(handle)
-        end
-
-        local function cancel(handle)
-            request_run_cancel(handle)
-            return join(handle)
-        end
-
-        return call, batch, join, cancel
-        "#,
-    )
-    .call((
-        call_start,
-        batch_start,
-        finish_run,
-        run_is_finished,
-        request_run_cancel,
-    ))
 }
 
 /// Execute source code in a module loaded with `{ interpreter = true }`.
@@ -905,18 +778,17 @@ fn close_session(_: &Lua, session_handle: String) -> LuaResult<bool> {
 
 const CALL_WRAPPER_KEY: &str = "wasm.call_wrapper";
 
-fn create_call_wrapper(lua: &Lua) -> LuaResult<LuaFunction> {
+fn create_async_execution_functions(
+    lua: &Lua,
+) -> LuaResult<(LuaFunction, LuaFunction, LuaFunction)> {
     // Yield after the Rust callback returns so mlua's active Lua state is restored.
     lua.load(
         r#"
+        local finish_run, run_is_finished, request_run_cancel = ...
         local fiber = require('fiber')
         local monotonic = require('clock').monotonic
 
-        -- Check readiness from Lua so completion needs no TX pool callback.
-        local function wait_for_result(handle)
-            if handle:ready() then
-                return
-            end
+        local function wait_for_result(handle, ready)
             local fast_wait_until = monotonic() + 0.0005
             repeat
                 if monotonic() < fast_wait_until then
@@ -924,29 +796,56 @@ fn create_call_wrapper(lua: &Lua) -> LuaResult<LuaFunction> {
                 else
                     fiber.sleep(0.001)
                 end
-            until handle:ready()
+            until ready(handle)
         end
 
-        local function await(handle)
-            local ok, err = pcall(wait_for_result, handle)
-            if not ok then
-                fiber.create(function()
-                    wait_for_result(handle)
-                    pcall(handle.take, handle)
-                end)
-                error(err, 0)
+        local joining = {}
+        local function join(handle)
+            if joining[handle] then
+                error('worker result is already awaited by another fiber', 2)
             end
-            return handle:take()
+            if run_is_finished(handle) then return finish_run(handle) end
+            joining[handle] = true
+            local ok, err = pcall(wait_for_result, handle, run_is_finished)
+            joining[handle] = nil
+            if not ok then error(err, 0) end
+            return finish_run(handle)
         end
 
-        return function(start)
+        local function cancel(handle)
+            request_run_cancel(handle)
+            return join(handle)
+        end
+
+        local function wrap(start, stateless)
             return function(...)
-                return await(start(...))
+                local handle = start(...)
+                if handle:ready() then return handle:take() end
+                if stateless then
+                    wait_for_result(handle, handle.ready)
+                else
+                    local ok, err = pcall(wait_for_result, handle, handle.ready)
+                    if not ok then
+                        -- A session must record consumed resources even after cancellation.
+                        fiber.create(function()
+                            if not handle:ready() then wait_for_result(handle, handle.ready) end
+                            pcall(handle.take, handle)
+                        end)
+                        error(err, 0)
+                    end
+                end
+                return handle:take()
             end
         end
+
+        return wrap, join, cancel
         "#,
     )
-    .eval()
+    .call((
+        lua.create_function(finish_run)?,
+        lua.create_function(run_is_finished)?,
+        lua.create_function(request_run_cancel)?,
+    ))
 }
 
 pub(super) fn wrap_instance_call(lua: &Lua, start: LuaFunction) -> LuaResult<LuaFunction> {
@@ -1163,10 +1062,11 @@ fn unregister_callback(lua: &Lua, name: String) -> LuaResult<bool> {
 pub(crate) fn create_module(lua: &Lua) -> LuaResult<LuaTable> {
     let module = lua.create_table()?;
     install_callback_runner(lua)?;
-    let (call, batch, join, cancel) = create_async_execution_functions(lua)?;
+    let (wrap_call, join, cancel) = create_async_execution_functions(lua)?;
+    let call: LuaFunction = wrap_call.call((lua.create_function(call_start)?, true))?;
+    let batch: LuaFunction = wrap_call.call((lua.create_function(batch_start)?, true))?;
     let (serialized_interpreter_exec, serialized_interpreter_call) =
         create_interpreter_functions(lua)?;
-    let wrap_call = create_call_wrapper(lua)?;
     lua.set_named_registry_value(CALL_WRAPPER_KEY, wrap_call.clone())?;
     let session_call: LuaFunction = wrap_call.call(lua.create_function(session_call_start)?)?;
     let session_batch: LuaFunction = wrap_call.call(lua.create_function(session_batch_start)?)?;
