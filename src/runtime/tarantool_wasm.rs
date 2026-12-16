@@ -57,7 +57,7 @@ use crate::ffi;
 use crate::runtime::{
     executor::{ChainedExecutor, Executor, TxMode},
     lifecycle, metrics,
-    tx::{begin_shutdown, drain_stopping_queue, run_on_tx_detached},
+    tx::{begin_shutdown, drain_stopping_queue},
     wasm_fiber::{WasmFiber, WasmFiberCanceler, WasmFiberStatus},
 };
 
@@ -102,8 +102,7 @@ pub use self::{
 };
 pub(crate) use self::{
     execution::{
-        start_wasm_call_function, start_wasm_call_functions, WasmCallHandle, WasmRunHandle,
-        WorkerResultReceiver,
+        start_wasm_call_function, start_wasm_call_functions, WasmRunHandle, WorkerResultReceiver,
     },
     pipe::WasmPipeProcess,
     reentrancy::{install_call_chain, CallChain},

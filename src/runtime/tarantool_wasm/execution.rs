@@ -15,8 +15,13 @@ impl WasmRunHandle {
         Ok(())
     }
 
-    pub(crate) fn ready_or_subscribe(&self) -> Result<bool> {
-        self.entry.completion.ready_or_subscribe()
+    pub(crate) fn is_ready(&self) -> bool {
+        self.entry
+            .join_handle
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(JoinHandle::is_finished)
     }
 
     pub(crate) fn join(&mut self) -> Result<()> {
@@ -37,83 +42,9 @@ impl WasmRunHandle {
     }
 }
 
-pub(crate) struct WasmCallHandle<T> {
-    receiver: Option<WorkerResultReceiver<T>>,
-}
-
-impl<T> WasmCallHandle<T> {
-    fn new(receiver: WorkerResultReceiver<T>) -> Self {
-        Self {
-            receiver: Some(receiver),
-        }
-    }
-
-    pub(crate) fn join(mut self) -> Result<T> {
-        let receiver = self
-            .receiver
-            .take()
-            .ok_or_else(|| anyhow!("call result already taken"))?;
-        receiver.recv_ready()
-    }
-
-    pub(crate) fn ready_or_subscribe(&self) -> Result<bool> {
-        self.receiver
-            .as_ref()
-            .ok_or_else(|| anyhow!("call result already taken"))?
-            .ready_or_subscribe()
-    }
-}
-
-pub(super) struct WorkerCompletion {
-    finished: AtomicBool,
-    waiter: Mutex<Option<fiber::FiberId>>,
-}
-
-impl WorkerCompletion {
-    fn new() -> Self {
-        Self {
-            finished: AtomicBool::new(false),
-            waiter: Mutex::new(None),
-        }
-    }
-
-    fn ready_or_subscribe(&self) -> Result<bool> {
-        debug_assert_tx_thread();
-        let mut waiter = self.waiter.lock().unwrap();
-        if self.finished.load(Ordering::Acquire) {
-            return Ok(true);
-        }
-        let current = fiber::id();
-        match *waiter {
-            None => *waiter = Some(current),
-            Some(existing) if existing == current => {}
-            Some(_) => return Err(anyhow!("worker result is already awaited by another fiber")),
-        }
-        Ok(false)
-    }
-
-    fn finish(&self) {
-        self.finished.store(true, Ordering::Release);
-        let waiter = self.waiter.lock().unwrap().take();
-        if let Some(waiter) = waiter {
-            run_on_tx_detached(move || {
-                let _ = fiber::wakeup(waiter);
-            });
-        }
-    }
-}
-
-struct CompletionNotifier(Arc<WorkerCompletion>);
-
-impl Drop for CompletionNotifier {
-    fn drop(&mut self) {
-        self.0.finish();
-    }
-}
-
 pub(super) struct WorkerResultSender<T> {
     sender: Option<std_mpsc::Sender<Result<T>>>,
-    completion: Arc<WorkerCompletion>,
+    finished: Arc<AtomicBool>,
 }
 
 impl<T> WorkerResultSender<T> {
@@ -131,13 +62,14 @@ impl<T> WorkerResultSender<T> {
 impl<T> Drop for WorkerResultSender<T> {
     fn drop(&mut self) {
         drop(self.sender.take());
-        self.completion.finish();
+        // Lua polls this flag. A queued wakeup could interrupt the fiber's next wait.
+        self.finished.store(true, Ordering::Release);
     }
 }
 
 pub(crate) struct WorkerResultReceiver<T> {
     receiver: std_mpsc::Receiver<Result<T>>,
-    completion: Arc<WorkerCompletion>,
+    finished: Arc<AtomicBool>,
     started: std::time::Instant,
 }
 
@@ -161,12 +93,8 @@ impl<T> WorkerResultReceiver<T> {
         result
     }
 
-    pub(crate) fn ready_or_subscribe(&self) -> Result<bool> {
-        self.completion.ready_or_subscribe()
-    }
-
     pub(crate) fn is_ready(&self) -> bool {
-        self.completion.finished.load(Ordering::Acquire)
+        self.finished.load(Ordering::Acquire)
     }
 
     pub(crate) fn recv_ready(self) -> Result<T> {
@@ -188,15 +116,15 @@ impl<T> WorkerResultReceiver<T> {
 
 pub(super) fn worker_result_channel<T>() -> (WorkerResultSender<T>, WorkerResultReceiver<T>) {
     let (sender, receiver) = std_mpsc::channel();
-    let completion = Arc::new(WorkerCompletion::new());
+    let finished = Arc::new(AtomicBool::new(false));
     (
         WorkerResultSender {
             sender: Some(sender),
-            completion: Arc::clone(&completion),
+            finished: Arc::clone(&finished),
         },
         WorkerResultReceiver {
             receiver,
-            completion,
+            finished,
             started: std::time::Instant::now(),
         },
     )
@@ -264,7 +192,6 @@ impl From<(Option<String>, String, Vec<RmpvValue>)> for CallJob {
 pub(super) struct WasmRunEntry {
     pub(super) cancel_tx: WasmFiberCanceler,
     pub(super) join_handle: Mutex<Option<JoinHandle<Result<()>>>>,
-    completion: Arc<WorkerCompletion>,
 }
 
 pub(super) fn join_handle_via_coio<T: Send + 'static>(handle: JoinHandle<Result<T>>) -> Result<T> {
@@ -303,10 +230,7 @@ pub fn tt_wasm_run_module(module_uid: String, config: Option<WasmConfig>) -> Res
     }
     let fuel = loaded.fuel;
     let (canceler_tx, canceler_rx) = std_mpsc::channel();
-    let completion = Arc::new(WorkerCompletion::new());
-    let worker_completion = Arc::clone(&completion);
     let handle = spawn_tt_thread("wasm".to_string(), move || {
-        let _completion = CompletionNotifier(worker_completion);
         let engine = if fuel {
             &runtime_state.fuel_engine
         } else {
@@ -356,7 +280,6 @@ pub fn tt_wasm_run_module(module_uid: String, config: Option<WasmConfig>) -> Res
     let entry = Arc::new(WasmRunEntry {
         cancel_tx,
         join_handle: Mutex::new(Some(handle)),
-        completion,
     });
     runtime_state
         .runs
@@ -372,7 +295,7 @@ pub(crate) fn start_wasm_call_function(
     interface: Option<String>,
     func: String,
     args: Vec<RmpvValue>,
-) -> Result<WasmCallHandle<RmpvValue>> {
+) -> Result<WorkerResultReceiver<RmpvValue>> {
     lifecycle::ensure_running()?;
     let caller_session_id = current_session_id();
     let call_chain = current_call_chain();
@@ -395,14 +318,14 @@ pub(crate) fn start_wasm_call_function(
     };
     pool.submit_call(StatelessExecution::new(loaded), job, result_tx)?;
 
-    Ok(WasmCallHandle::new(result_rx))
+    Ok(result_rx)
 }
 
 /// Start a batch of exported calls on one persistent worker.
 pub(crate) fn start_wasm_call_functions(
     module_uid: String,
     calls: Vec<(Option<String>, String, Vec<RmpvValue>)>,
-) -> Result<WasmCallHandle<Vec<RmpvValue>>> {
+) -> Result<WorkerResultReceiver<Vec<RmpvValue>>> {
     lifecycle::ensure_running()?;
     let caller_session_id = current_session_id();
     let call_chain = current_call_chain();
@@ -428,5 +351,5 @@ pub(crate) fn start_wasm_call_functions(
     };
     pool.submit_batch(StatelessExecution::new(loaded), jobs, result_tx)?;
 
-    Ok(WasmCallHandle::new(result_rx))
+    Ok(result_rx)
 }

@@ -1,5 +1,6 @@
 local fiber = require('fiber')
 local fio = require('fio')
+local socket = require('socket')
 local t = require('luatest')
 local wasm = require('wasm')
 
@@ -30,6 +31,17 @@ local function line_count(path)
         count = count + 1
     end
     return count
+end
+
+g.test_call_does_not_interrupt_next_wait = function()
+    local module_uid = wasm.load(export_component)
+    for i = 1, 32 do
+        wasm.call(module_uid, 't-u32', i)
+        -- A late wakeup makes getaddrinfo report a timeout before its deadline.
+        local addresses, err = socket.getaddrinfo('127.0.0.1', 0, 5)
+        t.assert(addresses, err)
+    end
+    t.assert(wasm.drop(module_uid))
 end
 
 g.test_concurrent_calls_keep_request_results = function()
@@ -256,6 +268,25 @@ g.test_background_runs_make_progress_in_parallel = function()
 
     t.assert(wasm.cancel(handles[1]))
     t.assert(wasm.cancel(handles[2]))
+    t.assert(wasm.drop(module_uid))
+end
+
+g.test_cancelled_join_releases_run_handle = function()
+    local module_uid = wasm.load(run_component, {env = {INF = 'True'}, inherit_stdout = false})
+    local handle = wasm.run(module_uid)
+    local first = fiber.create(wasm.join, handle)
+    first:set_joinable(true)
+    local second = fiber.new(wasm.join, handle)
+    second:set_joinable(true)
+
+    local ok, err = second:join(2)
+    t.assert_not(ok)
+    t.assert_str_contains(tostring(err), 'already awaited')
+    first:cancel()
+    ok, err = first:join(2)
+    t.assert_not(ok)
+    t.assert_str_contains(tostring(err), 'fiber is cancelled')
+    t.assert(wasm.cancel(handle))
     t.assert(wasm.drop(module_uid))
 end
 

@@ -12,9 +12,8 @@ This document describes how the `run` function works (which calls `wasi:cli.run`
 
 `wasm.run` returns a join handle as soon as the worker has published its
 cancellation channel; it does not wait for component execution to finish.
-`wasm.join(handle)` consumes the handle and waits for the worker with
-`coio_call`, allowing the Tarantool fiber to yield while the OS thread is
-joined.
+`wasm.join(handle)` yields in Lua until the worker finishes, then consumes
+the handle and joins the thread.
 
 If Lua calls `wasm.cancel(handle)`, the runtime latches a cancellation flag,
 sends a `Canceled` status, and starts a 2 ms engine epoch ticker while the
@@ -39,7 +38,7 @@ To invoke an exported function, use `wasm.call(module_uid, func, ...)`:
 1. The runtime submits the call to a bounded pool of persistent stateless workers.
 2. The selected worker reuses its OS thread and Tokio runtime, but creates a fresh `Store` and component instance for the call.
 3. The export is located by name, arguments and results are converted to/from MsgPack, and `call_async` is executed.
-4. Publishing the result wakes the waiting Tarantool fiber directly.
+4. The worker publishes the result and sets a readiness flag. The Lua fiber checks the flag between yields, so no queued wakeup can interrupt its next wait.
 
 The pool is created lazily, uses between 2 and 32 workers according to
 available parallelism, and has a bounded queue of 32 jobs per worker. A nested
@@ -223,7 +222,7 @@ flowchart LR
     Queue --> Runtime
     Runtime --> Instance
     Instance <--> Resources
-    Instance -->|"publish result<br/>and wake fiber"| Calls
+    Instance -->|"publish result"| Calls
     Close --> Sessions
     Sessions -->|"Close / DropResource"| Queue
 ```
@@ -264,8 +263,8 @@ flowchart LR
     Entry --> Queue
     Queue --> Instance
     Instance <--> Resources
-    Instance -->|"publish result<br/>and wake fiber"| Exec
-    Instance -->|"publish result<br/>and wake fiber"| Bound
+    Instance -->|"publish result"| Exec
+    Instance -->|"publish result"| Bound
     Instance -->|"trap"| Recreate
     Recreate -->|"new Store, instance,<br/>and resource table"| Instance
     Drop -->|"close worker"| Entry
@@ -280,7 +279,7 @@ flowchart TD
         FR[tt_wasm_run_module]
         RH[return join handle]
         LJ[wasm.join]
-        CoioRun[coio_call joins worker]
+        JoinRun[poll and join finished worker]
     end
 
     LR -- run --> FR
@@ -298,9 +297,9 @@ flowchart TD
     end
 
     RH -. later .-> LJ
-    LJ --> CoioRun
-    RDone --> CoioRun
-    CoioRun --> ReturnRun[Lua gets true or an error]
+    LJ --> JoinRun
+    RDone --> JoinRun
+    JoinRun --> ReturnRun[Lua gets true or an error]
 ```
 
 ### wasm.call
@@ -324,7 +323,7 @@ flowchart TD
         CCall --> CDone[return value]
     end
 
-    CDone -- publish --> WakeCall[wake waiting fiber]
+    CDone -- publish --> WakeCall[Lua observes ready result]
     WakeCall -- return --> ReturnCall[Lua gets value]
 ```
 
@@ -353,6 +352,6 @@ flowchart TD
         Loop --> BDone[all results]
     end
 
-    BDone -- publish --> WakeBatch[wake waiting fiber]
+    BDone -- publish --> WakeBatch[Lua observes ready result]
     WakeBatch -- return --> ReturnBatch[Lua array of results]
 ```
