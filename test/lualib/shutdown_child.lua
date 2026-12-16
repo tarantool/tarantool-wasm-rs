@@ -68,6 +68,18 @@ local run_module = wasm.load(run_component, {
     env = {INF = 'True'},
     stdout = fio.pathjoin(workdir, 'run.log'),
 })
+
+-- Let stats reap the guest first. Keep the handle alive through shutdown
+-- so garbage collection cannot mask a leaked worker.
+_G.reaped_pipe = wasm.pipe.spawn(run_module, {inherit_env = false})
+local deadline = fiber.clock() + 5
+while wasm.stats().current.runs > 0 do
+    assert(fiber.clock() < deadline, 'stats did not reap the pipe')
+    fiber.sleep(0.001)
+end
+assert(_G.reaped_pipe:join())
+assert(_G.reaped_pipe:close())
+
 _G.shutdown_run = wasm.run(run_module)
 report_setup('background run started')
 

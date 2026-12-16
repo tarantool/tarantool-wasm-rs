@@ -299,9 +299,11 @@ deadlocking when one bounded output fills. Reads return arbitrary chunks rather
 than application records. EOF is reported only after the corresponding queue
 has been drained.
 
-`join` waits for the command result but never drains output or closes stdin.
-Drain stdout and stderr concurrently, normally with `read_any`, before waiting
-for completion. `cancel` requests termination while preserving bytes already
+`join` waits for the command result and leaves stdin open. Buffered output
+remains readable until `close`. If either output queue can fill, drain both
+streams with `read_any` before waiting for completion.
+
+`cancel` requests termination while preserving bytes already
 committed to host output queues. It closes stdin and advances the Wasmtime
 engine epoch every 2 ms until this worker stops. Each Store checks its own
 cancellation flag at epoch checkpoints, so canceling one pipe does not stop

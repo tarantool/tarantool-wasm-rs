@@ -24,18 +24,58 @@ g.after_each(function(cg)
     end
 end)
 
-g.test_binary_round_trip_and_eof = function(cg)
+g.test_join_preserves_binary_output_and_eof = function(cg)
     cg.process = wasm.pipe.spawn(cg.module, nil, {capacity = 64})
     local payload = 'left\0right\255'
     t.assert(cg.process:write(payload, {timeout_ms = 1000}))
     t.assert(cg.process:close_stdin())
+    t.assert(cg.process:join({timeout_ms = 5000}))
     local data, eof = cg.process:read({max_bytes = 64, timeout_ms = 1000})
     t.assert_equals(data, payload)
     t.assert_not(eof)
     data, eof = cg.process:read({max_bytes = 64, timeout_ms = 1000})
     t.assert_equals(data, '')
     t.assert(eof)
-    t.assert(cg.process:join({timeout_ms = 5000}))
+end
+
+g.test_concurrent_round_trips_are_isolated = function(cg)
+    local workers = {}
+    local timeout = {timeout_ms = 5000}
+    for i = 1, 8 do
+        workers[i] = fiber.new(function(id)
+            for cycle = 1, 8 do
+                local process = wasm.pipe.spawn(cg.module, nil, {capacity = 64})
+                local payload = ('%d-%d'):format(id, cycle)
+                t.assert(process:write(payload, timeout))
+                t.assert(process:close_stdin())
+                t.assert_equals(process:read(timeout), payload)
+                t.assert(process:join(timeout))
+                t.assert(process:close(timeout))
+            end
+        end, i)
+        workers[i]:set_joinable(true)
+    end
+    for _, worker in ipairs(workers) do
+        local ok, err = worker:join(30)
+        t.assert(ok, tostring(err))
+    end
+end
+
+g.test_cancelled_read_any_releases_both_streams = function(cg)
+    local process = wasm.pipe.spawn(cg.module)
+    cg.process = process
+    local reader = fiber.create(process.read_any, process)
+    reader:set_joinable(true)
+    t.assert_error_msg_contains('invalid pipe stream', process.read, process, {stream = false})
+    t.assert_error_msg_contains('timed out', process.read, process, {timeout_ms = 10})
+    reader:cancel()
+    t.assert_not(reader:join(1))
+
+    t.assert(process:write('after cancel'))
+    t.assert(process:close_stdin())
+    t.assert_equals(process:read({timeout_ms = 1000}), 'after cancel')
+    local _, eof = process:read({stream = 'stderr', timeout_ms = 1000})
+    t.assert(eof)
 end
 
 g.test_atomic_write_timeout = function(cg)

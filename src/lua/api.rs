@@ -1,5 +1,4 @@
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use anyhow::Result;
 use mlua::prelude::*;
@@ -15,13 +14,13 @@ use crate::runtime::convert::{from_rmpv, msgpack_bytes_to_rmpv, rmpv_to_msgpack_
 use crate::runtime::metrics::TimingSnapshot;
 use crate::runtime::tarantool_wasm::resources::SessionCallResult;
 use crate::runtime::tarantool_wasm::{
-    debug_assert_tx_thread, start_wasm_call_function, start_wasm_call_functions,
-    start_wasm_instance_call, start_wasm_session_call_functions_with_ownership,
-    tt_wasm_bind_instance, tt_wasm_close_session, tt_wasm_drop_module, tt_wasm_export_names,
-    tt_wasm_interpreter_call, tt_wasm_interpreter_exec, tt_wasm_interpreter_key,
-    tt_wasm_load_module, tt_wasm_open_session, tt_wasm_pipe_spawn, tt_wasm_precompile_component,
-    tt_wasm_run_module, tt_wasm_stats, PipeStream, WasmInstanceTarget, WasmPipeProcess,
-    WasmRunHandle, WorkerResultReceiver, DEFAULT_PIPE_CAPACITY, MAX_PIPE_CAPACITY,
+    start_wasm_call_function, start_wasm_call_functions, start_wasm_instance_call,
+    start_wasm_session_call_functions_with_ownership, tt_wasm_bind_instance, tt_wasm_close_session,
+    tt_wasm_drop_module, tt_wasm_export_names, tt_wasm_interpreter_call, tt_wasm_interpreter_exec,
+    tt_wasm_interpreter_key, tt_wasm_load_module, tt_wasm_open_session, tt_wasm_pipe_spawn,
+    tt_wasm_precompile_component, tt_wasm_run_module, tt_wasm_stats, PipeStream,
+    WasmInstanceTarget, WasmPipeProcess, WasmRunHandle, WorkerResultReceiver,
+    DEFAULT_PIPE_CAPACITY, MAX_PIPE_CAPACITY,
 };
 
 use super::args::{
@@ -94,7 +93,7 @@ impl Drop for LuaPipeProcess {
     }
 }
 
-fn pipe_timeout(options: Option<&LuaTable>) -> LuaResult<Option<Duration>> {
+fn pipe_timeout(_: &Lua, options: Option<LuaTable>) -> LuaResult<Option<f64>> {
     let timeout_ms = options
         .map(|options| options.get::<Option<u64>>("timeout_ms"))
         .transpose()?
@@ -102,10 +101,10 @@ fn pipe_timeout(options: Option<&LuaTable>) -> LuaResult<Option<Duration>> {
     if timeout_ms == Some(0) {
         return Err(LuaError::runtime("timeout_ms must be greater than zero"));
     }
-    Ok(timeout_ms.map(Duration::from_millis))
+    Ok(timeout_ms.map(|ms| ms as f64 / 1000.0))
 }
 
-fn pipe_max_bytes(options: Option<&LuaTable>) -> LuaResult<usize> {
+fn pipe_max_bytes(_: &Lua, options: Option<LuaTable>) -> LuaResult<usize> {
     let max_bytes = options
         .map(|options| options.get::<Option<usize>>("max_bytes"))
         .transpose()?
@@ -119,86 +118,64 @@ fn pipe_max_bytes(options: Option<&LuaTable>) -> LuaResult<usize> {
     Ok(max_bytes)
 }
 
-fn pipe_coio<T, F>(operation: F) -> Result<T>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T> + Send + 'static,
-{
-    debug_assert_tx_thread();
-    let mut result = Err(anyhow::anyhow!("pipe operation did not complete"));
-    tarantool::coio::coio_call(
-        &mut |operation: Box<F>| {
-            result = operation();
-            0
-        },
-        operation,
-    );
-    result
+type PipeRef = LuaUserDataRef<LuaPipeProcess>;
+
+fn pipe_try_read(
+    lua: &Lua,
+    (this, stderr, max_bytes): (PipeRef, Option<bool>, usize),
+) -> LuaResult<(Option<LuaString>, bool, Option<&'static str>)> {
+    // read_any passes nil. Return data first so Lua can distinguish an
+    // empty string at EOF from nil while waiting for either stream.
+    let result = match stderr {
+        Some(stderr) => {
+            let stream = if stderr {
+                PipeStream::Stderr
+            } else {
+                PipeStream::Stdout
+            };
+            this.0
+                .try_read(stream, max_bytes)
+                .map(|data| data.map(|(bytes, eof)| (None, bytes, eof)))
+        }
+        None => this.0.try_read_any(max_bytes),
+    }
+    .map_err(LuaError::runtime)?;
+    let Some((stream, data, eof)) = result else {
+        return Ok((None, false, None));
+    };
+    let stream = stream.map(|stream| match stream {
+        PipeStream::Stdout => "stdout",
+        PipeStream::Stderr => "stderr",
+    });
+    Ok((Some(lua.create_string(&data)?), eof, stream))
 }
 
 impl LuaUserData for LuaPipeProcess {
+    fn add_fields<F: LuaUserDataFields<Self>>(fields: &mut F) {
+        fields.add_meta_field_with(LuaMetaMethod::Index, |lua| {
+            lua.load(include_str!("pipe.lua")).call::<LuaTable>((
+                lua.create_function(pipe_timeout)?,
+                lua.create_function(pipe_max_bytes)?,
+                lua.create_function(|_, (this, data): (PipeRef, LuaString)| {
+                    this.0
+                        .try_write(&data.as_bytes())
+                        .map_err(LuaError::runtime)
+                })?,
+                lua.create_function(pipe_try_read)?,
+                lua.create_function(|_, (this, close): (PipeRef, bool)| {
+                    this.0.try_join(close).map_err(LuaError::runtime)
+                })?,
+            ))
+        });
+    }
+
     fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method(
-            "write",
-            |_, this, (data, options): (LuaString, Option<LuaTable>)| {
-                let timeout = pipe_timeout(options.as_ref())?;
-                let process = this.0.clone();
-                let data = data.as_bytes().to_vec();
-                pipe_coio(move || process.write(data, timeout)).map_err(LuaError::runtime)?;
-                Ok(true)
-            },
-        );
-        methods.add_method("read", |lua, this, options: Option<LuaTable>| {
-            let stream = match options
-                .as_ref()
-                .map(|options| options.get::<Option<String>>("stream"))
-                .transpose()?
-                .flatten()
-                .as_deref()
-            {
-                None | Some("stdout") => PipeStream::Stdout,
-                Some("stderr") => PipeStream::Stderr,
-                Some(value) => {
-                    return Err(LuaError::runtime(format!("invalid pipe stream `{value}`")))
-                }
-            };
-            let max_bytes = pipe_max_bytes(options.as_ref())?;
-            let timeout = pipe_timeout(options.as_ref())?;
-            let process = this.0.clone();
-            let (data, eof) = pipe_coio(move || process.read(stream, max_bytes, timeout))
-                .map_err(LuaError::runtime)?;
-            Ok((lua.create_string(&data)?, eof))
-        });
-        methods.add_method("read_any", |lua, this, options: Option<LuaTable>| {
-            let max_bytes = pipe_max_bytes(options.as_ref())?;
-            let timeout = pipe_timeout(options.as_ref())?;
-            let process = this.0.clone();
-            let (stream, data, eof) = pipe_coio(move || process.read_any(max_bytes, timeout))
-                .map_err(LuaError::runtime)?;
-            let stream = stream.map(|stream| match stream {
-                PipeStream::Stdout => "stdout",
-                PipeStream::Stderr => "stderr",
-            });
-            Ok((stream, lua.create_string(&data)?, eof))
-        });
         methods.add_method("close_stdin", |_, this, ()| {
             this.0.close_stdin();
             Ok(true)
         });
         methods.add_method("cancel", |_, this, ()| {
             this.0.cancel();
-            Ok(true)
-        });
-        methods.add_method("join", |_, this, options: Option<LuaTable>| {
-            let timeout = pipe_timeout(options.as_ref())?;
-            let process = this.0.clone();
-            pipe_coio(move || process.join(timeout)).map_err(LuaError::runtime)?;
-            Ok(true)
-        });
-        methods.add_method("close", |_, this, options: Option<LuaTable>| {
-            let timeout = pipe_timeout(options.as_ref())?;
-            let process = this.0.clone();
-            pipe_coio(move || process.close(timeout)).map_err(LuaError::runtime)?;
             Ok(true)
         });
         methods.add_method("is_alive", |_, this, ()| Ok(this.0.is_alive()));
