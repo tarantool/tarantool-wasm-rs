@@ -275,7 +275,8 @@ g.test_tarantool_wasi_python_and_datetime = function(cg)
     local m = load_interpreter(cg)
 
     local script = [[
-from wit_world.imports import metrics, monotonic_clock, session
+from wit.imports.tarantool.tarantool_v0_2 import metrics, session
+from wit.imports.wasi.clocks_v0_2 import monotonic_clock
 import datetime
 import hashlib
 

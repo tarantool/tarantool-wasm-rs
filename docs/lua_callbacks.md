@@ -70,7 +70,7 @@ A guest can retain the resource and invoke it repeatedly. For example, a
 componentize-py guest can keep handlers in its own routing or operation table:
 
 ```python
-from wit_world.imports import lua_callback
+from wit.imports.docs.adder_v0_1 import lua_callback
 
 handlers = {
     "normalize-user": lua_callback.open("normalize-user"),

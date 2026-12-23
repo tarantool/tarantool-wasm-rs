@@ -26,22 +26,25 @@ class Kind(enum.Enum):
 
 class ErrorBridgeTests(unittest.TestCase):
     def setUp(self):
-        host = ModuleType('wit_world.imports.ssl_bio')
+        host = ModuleType('wit.imports.docs.adder_v0_1.ssl_bio')
         host.ErrorKind = Kind
         host.backend = lambda: SimpleNamespace(number=0x30000000, version="OpenSSL 3")
         host.describe_error = lambda message: SimpleNamespace(library='SSL', reason='REASON')
         host.verification_message = lambda code: 'certificate rejected'
-        world = ModuleType('wit_world')
+        world = ModuleType('wit')
         world.Err = FrozenWitError
-        imports = ModuleType('wit_world.imports')
+        imports = ModuleType('wit.imports.docs.adder_v0_1')
         imports.ssl_bio = host
-        world.imports = imports
         name = '_twr_ssl_error_test'
         path = Path(__file__).resolve().parents[2] / 'ports/ssl/python/tarantool_ssl.py'
         spec = importlib.util.spec_from_file_location(name, path)
         self.ssl = importlib.util.module_from_spec(spec)
-        self.modules = patch.dict(sys.modules, {'wit_world': world, 'wit_world.imports': imports,
-                                               'wit_world.imports.ssl_bio': host, name: self.ssl})
+        self.modules = patch.dict(sys.modules, {
+            'wit': world,
+            imports.__name__: imports,
+            host.__name__: host,
+            name: self.ssl,
+        })
         self.modules.start()
         spec.loader.exec_module(self.ssl)
 

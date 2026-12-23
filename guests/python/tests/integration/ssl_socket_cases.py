@@ -28,6 +28,15 @@ def private_socket_arguments():
     import weakref
     context = _ssl._SSLContext(_ssl.PROTOCOL_TLS_CLIENT)
     with socket.socket() as raw:
+        # WASI reports InvalidState for a socket without a peer. The guest
+        # libc must map it to ENOTCONN even when repr() queries the peer.
+        try:
+            raw.getpeername()
+        except OSError as error:
+            assert error.errno == errno.ENOTCONN, error
+        else:
+            raise AssertionError('unconnected socket has a peer')
+        assert repr(raw).startswith('<socket.socket')
         fd = raw.fileno()
         # Both closures run before raw is deleted below.
         for call in (lambda: context._wrap_socket(object(), False),
@@ -228,7 +237,7 @@ def private_socket_tracebacks(cert_dir, tls_port, plain_port):
         else:
             raise AssertionError('expected a transport/readiness failure')
         # ResourceWarning formats socket repr before filtering warnings. The
-        # pinned SDK must map getpeername's InvalidState to ENOTCONN, not abort.
+        # socket must remain printable even after a TCP reset.
         assert repr(raw).startswith('<socket.socket')
         if raw.fileno() >= 0:
             try:

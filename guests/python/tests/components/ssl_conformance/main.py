@@ -1,7 +1,10 @@
 """Run original portable CPython cases from an installed SDK component."""
+from wit import guest
 import twr_python_sdk
 twr_python_sdk.install()
 
+# unittest imports this lazily when formatting a failure on CPython 3.15.
+import _colorize
 import array
 import collections.abc
 import contextlib
@@ -52,6 +55,7 @@ def _ordinary_unittest_probe():
 twr_python_sdk.freeze_packages("cpython_ssl_portable", "test")
 
 
+@guest
 class WitWorld:
     def run(self):
         # Import after instantiation: upstream decorators can query SSL facts.

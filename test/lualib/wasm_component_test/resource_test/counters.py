@@ -1,9 +1,7 @@
-from wit_world import exports
-
 _latest = None
 
 
-class Counter(exports.counters.Counter):
+class Counter:
     def __init__(self, initial: int) -> None:
         global _latest
         self.value = initial

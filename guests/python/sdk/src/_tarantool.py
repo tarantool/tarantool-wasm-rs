@@ -25,7 +25,6 @@ __all__ = [
     "lua_callback",
 ]
 _modules = {}
-_markers = {"types": "BoxTuple", "error": "last"}
 
 
 class _UnavailableInterface(RuntimeError):
@@ -43,29 +42,17 @@ def __getattr__(name):
     if name not in __all__:
         raise AttributeError(name)
     if name not in _modules:
-        candidates = (
-            (f"docs_adder_{name}", name)
-            if name == "lua_callback"
-            else (f"tarantool_tarantool_{name}", name)
-        )
-        for candidate in candidates:
-            path = f"wit_world.imports.{candidate}"
-            try:
-                module = import_module(path)
-            except ModuleNotFoundError as error:
-                if error.name not in (path, "wit_world", "wit_world.imports"):
-                    raise
-            else:
-                marker = _markers.get(name)
-                if marker is not None and not hasattr(module, marker):
-                    continue
-                _modules[name] = module
-                break
-        else:
+        package = "docs.adder_v0_1" if name == "lua_callback" else "tarantool.tarantool_v0_2"
+        path = f"wit.imports.{package}.{name}"
+        try:
+            _modules[name] = import_module(path)
+        except ModuleNotFoundError as error:
+            if error.name != path and not path.startswith(f"{error.name}."):
+                raise
             raise _UnavailableInterface(
                 f"WIT interface {name!r} is unavailable; add its import to the world "
                 "or configure _tarantool with generated modules"
-            )
+            ) from error
     return _modules[name]
 
 

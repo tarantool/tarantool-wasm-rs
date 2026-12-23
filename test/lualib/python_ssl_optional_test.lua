@@ -76,7 +76,7 @@ g.test_python_survives_unavailable_ssl = function(cg)
         })
         assert(wasm.interpreter_exec(module, [=[
 import ssl
-from wit_world.imports import ssl_bio
+from wit.imports.docs.adder_v0_1 import ssl_bio
 
 def answer():
     return 42

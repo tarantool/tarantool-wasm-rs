@@ -14,8 +14,8 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 actual_wasm_tools_version=$($wasm_tools --version)
-if [ "$actual_wasm_tools_version" != "wasm-tools 1.245.1" ]; then
-    echo "expected wasm-tools 1.245.1, got: $actual_wasm_tools_version" >&2
+if [ "${actual_wasm_tools_version%% (*}" != "wasm-tools 1.261.0" ]; then
+    echo "expected wasm-tools 1.261.0, got: $actual_wasm_tools_version" >&2
     exit 1
 fi
 
