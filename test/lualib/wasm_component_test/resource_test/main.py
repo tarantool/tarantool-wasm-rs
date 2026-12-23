@@ -2,7 +2,8 @@ import traceback
 
 import msgpack
 
-from wit_world import Err, exports
+from wit import Err, guest
+from wit.exports.test.resources_v0_1 import counters
 from counters import Counter, add_to_latest, latest_value
 
 _globals = {
@@ -12,7 +13,10 @@ _globals = {
 }
 
 
-class Counters(exports.Counters):
+@counters.guest
+class Counters:
+    counter = Counter
+
     def peek(self, value: Counter) -> int:
         return value.get()
 
@@ -26,6 +30,7 @@ class Counters(exports.Counters):
         return (Counter(first), Counter(second))
 
 
+@guest
 class WitWorld:
     def exec(self, code: str):
         try:

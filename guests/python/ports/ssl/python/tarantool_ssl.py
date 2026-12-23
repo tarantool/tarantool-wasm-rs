@@ -21,8 +21,8 @@ import warnings
 import weakref
 from collections import namedtuple
 import _strptime  # Freeze the dependency used by time.strptime in the component.
-from wit_world.imports import ssl_bio as _host
-from wit_world import Err as _WitError
+from wit.imports.docs.adder_v0_1 import ssl_bio as _host
+from wit import Err as _WitError
 
 _LIMIT = 1024 * 1024
 CHANNEL_BINDING_TYPES = ["tls-unique"]

@@ -20,7 +20,7 @@ PASS:
 The separate complete native run uses the original module and lifecycle hooks
 on CPython 3.12.11, with regrtest's default resource selection. Native PASS/SKIP
 results are reported separately; they do not establish guest conformance.
-The guest still runs embedded CPython 3.14.0 from componentize-py 0.25.1.
+The guest still runs embedded CPython 3.15.2 from componentize-py 0.26.0.
 
 ## Run
 

@@ -6,13 +6,14 @@ twr_python_sdk.install()
 
 import ssl
 import urllib.request
-from wit_world import Err
+from wit import Err, guest
 
 # This also checks that ordinary context construction is safe while the
 # componentizer snapshots the application, before host imports are available.
 IMPORT_CONTEXT = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
 
+@guest
 class WitWorld:
     def fetch(self, url, cafile):
         try:

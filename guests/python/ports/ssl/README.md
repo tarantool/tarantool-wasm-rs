@@ -2,7 +2,7 @@
 
 The SDK installs `tarantool_ssl`/`tarantool__ssl` as `ssl`/`_ssl` before the
 application imports them. The API targets CPython 3.12; the pinned componentizer
-embeds CPython 3.14.0. Use [the SDK installation instructions](../../README.md) to add the
+embeds CPython 3.15.2. Use [the SDK installation instructions](../../README.md) to add the
 `docs:adder/ssl-bio@0.1.3` import and package the adapter.
 
 ## Ownership

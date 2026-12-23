@@ -1713,8 +1713,8 @@ def key_exchange(cert_dir, mode, dhfile=None):
 
 
 def public_pem_password_rejection(cert_dir):
-    from wit_world.imports import ssl_bio as host
-    from wit_world import Err
+    from wit.imports.docs.adder_v0_1 import ssl_bio as host
+    from wit import Err
     def encrypted(label):
         return (f"-----BEGIN {label}-----\nProc-Type: 4,ENCRYPTED\n"
                 "DEK-Info: AES-256-CBC,00000000000000000000000000000000\n\n"

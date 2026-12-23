@@ -6,8 +6,8 @@
     "lua_callback": "docs:adder/lua-callback@0.1.3"
   },
   "toolchain": {
-    "componentize_py": "0.25.1",
-    "guest_cpython": "3.14.0",
+    "componentize_py": "0.26.0",
+    "guest_cpython": "3.15.2",
     "ssl_api_baseline": "3.12",
     "wasm_tools": "1.261.0"
   },
@@ -22,10 +22,6 @@
     "asyncio_dns": {
       "provider": "sdk",
       "scope": "WASI getaddrinfo; blocking resolver"
-    },
-    "wasi_socket_errors": {
-      "provider": "sdk postprocessing API",
-      "scope": "pinned wasi-libc socket errno correction"
     }
   },
   "native_extensions": "must be supplied as compatible Wasm extensions; native host wheels are not portable",

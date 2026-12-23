@@ -12,7 +12,7 @@ just python-sdk
 sh guests/python/interpreter/build.sh /tmp/python-interpreter.wasm
 ```
 
-`requirements-build.txt` pins MessagePack and optional HTTP packages.
+`requirements-build.txt` pins componentize-py, MessagePack and optional HTTP packages.
 `main.py` declares modules needed by dynamically executed code. The SDK installs
 ports before loading it; this interpreter package set is not an SDK dependency.
 

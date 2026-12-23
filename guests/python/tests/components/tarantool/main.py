@@ -10,7 +10,8 @@ from uuid import UUID
 from datetime import datetime, timedelta, timezone
 import _tarantool
 from msgpack import ExtType
-from wit_world import exports
+from wit import guest
+from wit.exports.wasi.cli_v0_2 import run
 
 
 def raises(expected, function, *args, **kwargs):
@@ -407,12 +408,14 @@ CASES = {
 }
 
 
+@guest
 class WitWorld:
     def check(self, name):
         CASES[name]()
         return "ok"
 
 
-class Run(exports.Run):
+@run.guest
+class Run:
     def run(self):
         CASES[os.environ.get("SDK_CASE", "transactions")]()
