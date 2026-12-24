@@ -1,6 +1,6 @@
-// Closed enums from tarantool:tarantool@0.2.0. String values are WIT values.
+// Closed enums from tarantool:tarantool@0.3.0. String values are WIT values.
 /**
- * LogLevel values from tarantool:tarantool@0.2.0.
+ * LogLevel values from tarantool:tarantool@0.3.0.
  * @enum {string}
  */
 export const LogLevel = Object.freeze({
@@ -12,7 +12,7 @@ export const LogLevel = Object.freeze({
   'debug': 'debug',
 });
 /**
- * TransactionIsolation values from tarantool:tarantool@0.2.0.
+ * TransactionIsolation values from tarantool:tarantool@0.3.0.
  * @enum {string}
  */
 export const TransactionIsolation = Object.freeze({
@@ -23,7 +23,7 @@ export const TransactionIsolation = Object.freeze({
   'linearizable': 'linearizable',
 });
 /**
- * IteratorType values from tarantool:tarantool@0.2.0.
+ * IteratorType values from tarantool:tarantool@0.3.0.
  * @enum {string}
  */
 export const IteratorType = Object.freeze({
@@ -43,7 +43,7 @@ export const IteratorType = Object.freeze({
   'previousPrefix': 'previous-prefix',
 });
 /**
- * Collation values from tarantool:tarantool@0.2.0.
+ * Collation values from tarantool:tarantool@0.3.0.
  * @enum {string}
  */
 export const Collation = Object.freeze({
@@ -326,7 +326,7 @@ export const Collation = Object.freeze({
   'unicodeZhZhuyinS3': 'unicode-zh-zhuyin-s3',
 });
 /**
- * FieldType values from tarantool:tarantool@0.2.0.
+ * FieldType values from tarantool:tarantool@0.3.0.
  * @enum {string}
  */
 export const FieldType = Object.freeze({

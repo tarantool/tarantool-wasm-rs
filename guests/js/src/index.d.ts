@@ -157,6 +157,7 @@ export interface Transactions {
 }
 export interface Sequence {
   readonly id: number;
+  info(): Raw.SequenceInfo;
   next(): bigint;
   readonly current: bigint;
   set(value: number|bigint): void;
@@ -200,6 +201,9 @@ export class Tarantool {
   readonly schemaVersion: number;
   space(nameOrId: string|number): Space;
   sequence(id: number): Sequence;
+  sequenceByName(name: string): Sequence|null;
+  sequenceForSpace(nameOrId: string|number):
+      {seq: Sequence; fieldNo: number; path?: string;}|null;
   tuple(value: Value[]): Tuple;
   keyDef(parts: KeyPart[]): KeyDef;
   tupleFormat(definitions?: KeyDef[]): TupleFormat;

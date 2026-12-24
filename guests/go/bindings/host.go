@@ -271,6 +271,24 @@ func (Host) Call(operation string, a ...any) (any, error) {
 	case "log.Write":
 		log.Write(a[0].(log.LogLevel), a[1].(string), option[log.LogContext](a[2]))
 		return nil, nil
+	case "sequence.SequenceByName":
+		r := sequence.SequenceByName(a[0].(string))
+		if e := r.Err(); e != nil {
+			return nil, FromRecord(*e)
+		}
+		return optional(*r.OK()), nil
+	case "sequence.Info":
+		r := sequence.Info(a[0].(sequence.Sequence))
+		if e := r.Err(); e != nil {
+			return nil, FromRecord(*e)
+		}
+		return *r.OK(), nil
+	case "sequence.SequenceForSpace":
+		r := sequence.SequenceForSpace(a[0].(sequence.Space))
+		if e := r.Err(); e != nil {
+			return nil, FromRecord(*e)
+		}
+		return optional(*r.OK()), nil
 	case "sequence.Next":
 		r := sequence.Next(a[0].(sequence.Sequence))
 		if e := r.Err(); e != nil {

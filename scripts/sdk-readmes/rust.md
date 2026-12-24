@@ -11,7 +11,7 @@ Dependencies:
 - `serde 1.0` with `derive`, `rmp-serde 1.3` and `rmpv 1.3` with `with-serde`.
   Cargo resolves these dependencies from the packaged `Cargo.toml`.
 - wasm-tools 1.261.0 for component stripping and validation.
-- `tarantool:tarantool@0.2.0` (also included in the crate).
+- `tarantool:tarantool@0.3.0` (also included in the crate).
 
 Installation and build instructions:
 [tarawasm](https://github.com/mandesero/tarawasm).

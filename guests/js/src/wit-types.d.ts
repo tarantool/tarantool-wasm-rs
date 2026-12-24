@@ -101,6 +101,20 @@ export interface Session {
 export interface Sequence {
   id: number;
 }
+export interface SequenceInfo extends Sequence {
+  name: string;
+  start: bigint;
+  step: bigint;
+  min: bigint;
+  max: bigint;
+  cache: bigint;
+  cycle: boolean;
+}
+export interface SequenceBinding {
+  seq: Sequence;
+  fieldNo: number;
+  path?: string;
+}
 export interface LogContext {
   file: string;
   line: number;

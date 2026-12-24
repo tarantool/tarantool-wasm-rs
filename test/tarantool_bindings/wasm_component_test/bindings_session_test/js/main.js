@@ -1,4 +1,4 @@
-import { current, broadcast, iprotoSend } from 'tarantool:tarantool/session@0.2.0';
+import { current, broadcast, iprotoSend } from 'tarantool:tarantool/session@0.3.0';
 
 export function tCurrent() {
     return current()

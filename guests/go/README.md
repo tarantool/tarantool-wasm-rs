@@ -1,6 +1,6 @@
 # Go SDK for Tarantool-Wasm-Rs
 
-This module provides an idiomatic Go API for `tarantool:tarantool@0.2.0`.
+This module provides an idiomatic Go API for `tarantool:tarantool@0.3.0`.
 Database operations and optional Lua callbacks accept ordinary Go values. The
 SDK encodes MessagePack directly and releases temporary tuples. It runs inside
 Tarantool-Wasm-Rs; it is not a network client for standalone Go applications.
@@ -21,7 +21,7 @@ just go-sdk
 This configures the registry, fetches dependencies with the versions and digests
 in `wkg.lock`, builds the Go library and creates
 `guests/go/dist/twr-go-sdk-0.1.0.tar.gz`. The database WIT comes from the released
-`tarantool:tarantool@0.2.0` package; downloaded dependencies remain build outputs.
+`tarantool:tarantool@0.3.0` package; downloaded dependencies remain build outputs.
 The archive includes the SDK worlds, lock and raw bindings, so installing it
 does not require WIT tools or the source checkout. Building the SDK archive
 does not run tests or compile application components.
@@ -60,7 +60,7 @@ exports in `main.go` to your own generated bindings; see `tests/components/base`
 package example:go-base@0.1.0;
 world sdk-test {
   include wasi:cli/imports@0.2.12;
-  include tarantool:tarantool/guest@0.2.0;
+  include tarantool:tarantool/guest@0.3.0;
   export check: func(name: string) -> string;
   export roundtrip: func(data: list<u8>) -> list<u8>;
   export wasi:cli/run@0.2.12;

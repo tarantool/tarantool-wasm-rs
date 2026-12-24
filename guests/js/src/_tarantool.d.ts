@@ -100,6 +100,9 @@ export namespace msgpack {
   export function toJson(value: T.MsgpackValue): string;
 }
 export namespace sequence {
+  export function sequenceByName(name: string): T.Sequence|undefined;
+  export function info(seq: T.Sequence): T.SequenceInfo;
+  export function sequenceForSpace(sp: T.Space): T.SequenceBinding|undefined;
   export function next(seq: T.Sequence): bigint;
   export function current(seq: T.Sequence): bigint;
   export function set(seq: T.Sequence, value: bigint): void;

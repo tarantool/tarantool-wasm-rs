@@ -8,32 +8,32 @@ import (
 	"go.bytecodealliance.org/cm"
 )
 
-// This file contains wasmimport and wasmexport declarations for "tarantool:tarantool@0.2.0".
+// This file contains wasmimport and wasmexport declarations for "tarantool:tarantool@0.3.0".
 
-//go:wasmimport tarantool:tarantool/transaction@0.2.0 id
+//go:wasmimport tarantool:tarantool/transaction@0.3.0 id
 //go:noescape
 func wasmimport_ID(result *cm.Option[uint64])
 
-//go:wasmimport tarantool:tarantool/transaction@0.2.0 isolation
+//go:wasmimport tarantool:tarantool/transaction@0.3.0 isolation
 //go:noescape
 func wasmimport_Isolation(result *cm.Option[TransactionIsolation])
 
-//go:wasmimport tarantool:tarantool/transaction@0.2.0 begin
+//go:wasmimport tarantool:tarantool/transaction@0.3.0 begin
 //go:noescape
 func wasmimport_Begin(result *cm.Result[BoxError, struct{}, BoxError])
 
-//go:wasmimport tarantool:tarantool/transaction@0.2.0 commit
+//go:wasmimport tarantool:tarantool/transaction@0.3.0 commit
 //go:noescape
 func wasmimport_Commit(result *cm.Result[BoxError, struct{}, BoxError])
 
-//go:wasmimport tarantool:tarantool/transaction@0.2.0 rollback
+//go:wasmimport tarantool:tarantool/transaction@0.3.0 rollback
 //go:noescape
 func wasmimport_Rollback(result *cm.Result[BoxError, struct{}, BoxError])
 
-//go:wasmimport tarantool:tarantool/transaction@0.2.0 set-isolation
+//go:wasmimport tarantool:tarantool/transaction@0.3.0 set-isolation
 //go:noescape
 func wasmimport_SetIsolation(isolation0 uint32, result *cm.Result[BoxError, struct{}, BoxError])
 
-//go:wasmimport tarantool:tarantool/transaction@0.2.0 make-synchronous
+//go:wasmimport tarantool:tarantool/transaction@0.3.0 make-synchronous
 //go:noescape
 func wasmimport_MakeSynchronous()

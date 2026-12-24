@@ -7,9 +7,9 @@ name = "tarantool:tarantool"
 registry = "ghcr.io"
 
 [[packages.versions]]
-requirement = "=0.2.0"
-version = "0.2.0"
-digest = "sha256:319026d8f56ef27348803376e6d27d372868216716415dd736c605065887cdd8"
+requirement = "=0.3.0"
+version = "0.3.0"
+digest = "sha256:2f9b49b4e8054ef8dc681ebb3c01842a96a4958a39039b8544b1778f383ff291"
 
 [[packages]]
 name = "wasi:sockets"

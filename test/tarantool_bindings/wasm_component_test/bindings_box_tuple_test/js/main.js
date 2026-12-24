@@ -14,10 +14,10 @@ import {
     compare,
     compareWithKey,
     Iterator,
-} from 'tarantool:tarantool/box-tuple@0.2.0';
-import { new as keyDefNew } from 'tarantool:tarantool/key-def@0.2.0';
-import { new as tupleFormatNew, default as tupleFormatDefault } from 'tarantool:tarantool/tuple-format@0.2.0';
-import { fromJson, toJson } from 'tarantool:tarantool/msgpack@0.2.0';
+} from 'tarantool:tarantool/box-tuple@0.3.0';
+import { new as keyDefNew } from 'tarantool:tarantool/key-def@0.3.0';
+import { new as tupleFormatNew, default as tupleFormatDefault } from 'tarantool:tarantool/tuple-format@0.3.0';
+import { fromJson, toJson } from 'tarantool:tarantool/msgpack@0.3.0';
 
 export function tNew(data) {
     return boxTupleNew(data)

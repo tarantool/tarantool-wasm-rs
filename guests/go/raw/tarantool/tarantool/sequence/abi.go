@@ -14,7 +14,18 @@ type BoxErrorShape struct {
 	shape [unsafe.Sizeof(BoxError{})]byte
 }
 
+// SequenceInfoShape is used for storage in variant or result types.
+type SequenceInfoShape struct {
+	_     cm.HostLayout
+	shape [unsafe.Sizeof(SequenceInfo{})]byte
+}
+
 func lower_Sequence(v types.Sequence) (f0 uint32) {
+	f0 = (uint32)(v.ID)
+	return
+}
+
+func lower_Space(v types.Space) (f0 uint32) {
 	f0 = (uint32)(v.ID)
 	return
 }

@@ -8,20 +8,32 @@ import (
 	"go.bytecodealliance.org/cm"
 )
 
-// This file contains wasmimport and wasmexport declarations for "tarantool:tarantool@0.2.0".
+// This file contains wasmimport and wasmexport declarations for "tarantool:tarantool@0.3.0".
 
-//go:wasmimport tarantool:tarantool/sequence@0.2.0 next
+//go:wasmimport tarantool:tarantool/sequence@0.3.0 sequence-by-name
+//go:noescape
+func wasmimport_SequenceByName(name0 *uint8, name1 uint32, result *cm.Result[BoxErrorShape, cm.Option[Sequence], BoxError])
+
+//go:wasmimport tarantool:tarantool/sequence@0.3.0 info
+//go:noescape
+func wasmimport_Info(seq0 uint32, result *cm.Result[SequenceInfoShape, SequenceInfo, BoxError])
+
+//go:wasmimport tarantool:tarantool/sequence@0.3.0 sequence-for-space
+//go:noescape
+func wasmimport_SequenceForSpace(sp0 uint32, result *cm.Result[BoxErrorShape, cm.Option[SequenceBinding], BoxError])
+
+//go:wasmimport tarantool:tarantool/sequence@0.3.0 next
 //go:noescape
 func wasmimport_Next(seq0 uint32, result *cm.Result[BoxErrorShape, int64, BoxError])
 
-//go:wasmimport tarantool:tarantool/sequence@0.2.0 current
+//go:wasmimport tarantool:tarantool/sequence@0.3.0 current
 //go:noescape
 func wasmimport_Current(seq0 uint32, result *cm.Result[BoxErrorShape, int64, BoxError])
 
-//go:wasmimport tarantool:tarantool/sequence@0.2.0 set
+//go:wasmimport tarantool:tarantool/sequence@0.3.0 set
 //go:noescape
 func wasmimport_Set(seq0 uint32, value0 uint64, result *cm.Result[BoxError, struct{}, BoxError])
 
-//go:wasmimport tarantool:tarantool/sequence@0.2.0 reset
+//go:wasmimport tarantool:tarantool/sequence@0.3.0 reset
 //go:noescape
 func wasmimport_Reset(seq0 uint32, result *cm.Result[BoxError, struct{}, BoxError])

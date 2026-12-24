@@ -7,7 +7,7 @@ Dependencies:
 - Node.js 24+ and npm.
 - Jco 1.44.0, ComponentizeJS 0.25.1 and its preview2-shim 0.29.0.
 - wasm-tools 1.261.0 for component stripping and validation.
-- `tarantool:tarantool@0.2.0` and optional
+- `tarantool:tarantool@0.3.0` and optional
   `docs:adder/lua-callback@0.1.3` / `docs:adder/zlib@0.1.3` (supplied WIT).
 
 The SDK has no external runtime npm dependencies. TypeScript declarations are

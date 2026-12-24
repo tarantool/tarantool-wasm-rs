@@ -15,6 +15,10 @@ export class Sequence {
   call_(method, ...args) {
     return this.bindings_.call('sequence', method, {id: this.id}, ...args);
   }
+  /** @return {import('./wit-types.js').SequenceInfo} */
+  info() {
+    return this.call_('info');
+  }
   /**
    * @return {bigint}
    */

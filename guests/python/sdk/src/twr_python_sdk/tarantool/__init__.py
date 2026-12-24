@@ -1,4 +1,4 @@
-"""Python API for tarantool-wit 0.2.0 and the runtime's Lua callbacks.
+"""Python API for tarantool-wit 0.3.0 and the runtime's Lua callbacks.
 
 Importing this module neither calls the host nor installs compatibility ports.
 """

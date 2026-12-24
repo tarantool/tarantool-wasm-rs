@@ -1,5 +1,5 @@
-import { new as keyDefNew } from 'tarantool:tarantool/key-def@0.2.0';
-import { new as TupleFormatNew, retain, release, default as TupleFormatDefault } from 'tarantool:tarantool/tuple-format@0.2.0';
+import { new as keyDefNew } from 'tarantool:tarantool/key-def@0.3.0';
+import { new as TupleFormatNew, retain, release, default as TupleFormatDefault } from 'tarantool:tarantool/tuple-format@0.3.0';
 
 export function tDefault() {
     return TupleFormatDefault()

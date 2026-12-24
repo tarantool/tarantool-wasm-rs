@@ -1,5 +1,5 @@
 using TarantoolSdkWorld;
-using Raw = TarantoolSdkWorld.wit.Imports.tarantool.tarantool.v0_2_0.ITypesImports;
+using Raw = TarantoolSdkWorld.wit.Imports.tarantool.tarantool.v0_3_0.ITypesImports;
 
 namespace Tarantool.Wasm;
 

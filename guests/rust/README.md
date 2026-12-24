@@ -1,7 +1,7 @@
 # Rust guest SDK
 
 `tarantool-wasm` runs **inside tarantool-wasm-rs**. It is not a network client.
-It uses the released `tarantool:tarantool@0.2.0` contract, with the version and
+It uses the released `tarantool:tarantool@0.3.0` contract, with the version and
 digest recorded in `wkg.lock`.
 
 ## Build the SDK

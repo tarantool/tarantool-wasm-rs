@@ -1,4 +1,4 @@
-import { write } from 'tarantool:tarantool/log@0.2.0';
+import { write } from 'tarantool:tarantool/log@0.3.0';
 
 export function tSay(level, message, context) {
     write(level, message, context)
