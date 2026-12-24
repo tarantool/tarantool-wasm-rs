@@ -3,25 +3,12 @@
 set -euo pipefail
 task_repo_root=$(cd -- "$(dirname -- "$0")/../../.." && pwd)
 task_sdk_root="$task_repo_root/guests/js"
-task_python=${TWR_JS_PYTHON:-python3}
-tarawasm() { "$task_python" -m tarawasm.cli --non-interactive "$@"; }
 mkdir -p "$task_sdk_root/dist"
-for task_mode in default http; do
-    cd "$task_sdk_root/tests/components/builtins"
-    task_out=fresh.wasm
-    if [[ "$task_mode" == http ]]; then task_out=fresh-http.wasm; fi
-    tarawasm clean
-    tarawasm bind --execution local
-    if [[ "$task_mode" == http ]]; then
-        tarawasm build --execution local -- --enable http
-    else
-        tarawasm build --execution local
-    fi
-    tarawasm strip --execution local sdk.wasm
-    mv sdk.strip.wasm sdk.wasm
-    mv sdk.wasm "$task_out"
-    wasm-tools validate "$task_out"
-done
+cd "$task_sdk_root/tests/components/builtins"
+bash "$task_repo_root/guests/tests/build-component.sh" js
+mv sdk.wasm fresh.wasm
+bash "$task_repo_root/guests/tests/build-component.sh" js --enable http
+mv sdk.wasm fresh-http.wasm
 # Use the SDK lockfile for direct Jco builds. The global tarawasm compiler
 # can resolve a different WASI adapter through ComponentizeJS.
 task_jco="$task_sdk_root/node_modules/.bin/jco"

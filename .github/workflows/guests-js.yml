@@ -13,8 +13,6 @@ jobs:
     container:
       image: docker.io/tarantool/testing:ubuntu-jammy
     timeout-minutes: 135
-    env:
-      PYTHONPATH: ${{ github.workspace }}/.js-ci-tarawasm
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,44 +25,9 @@ jobs:
           node-version: '25.9.0'
           cache: npm
           cache-dependency-path: guests/js/package-lock.json
-      - name: Checkout tarawasm latest
-        uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-sdk
         with:
-          repository: mandesero/tarawasm
-          ref: master
-          path: .js-ci-tarawasm
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - name: Prepare local toolchain environment
-        run: |
-          printf '%s\n' \
-            "TARAWASM_CONFIG_HOME=$RUNNER_TEMP/js-tarawasm-config" \
-            "TARAWASM_DATA_HOME=$RUNNER_TEMP/js-tarawasm-tools" \
-            "WKG_CONFIG_FILE=$RUNNER_TEMP/js-wkg.toml" >> "$GITHUB_ENV"
-      - name: Prepare local JS toolchain
-        run: |
-          python3 -m pip install -r .js-ci-tarawasm/requirements.txt
-          python3 -m tarawasm.cli toolchain setup js --mode local --install --yes --upgrade
-          python3 - <<'PY' >> "$GITHUB_ENV"
-          import os
-          import sys
-          from tarawasm.toolchains.discovery import managed_environment
-          print(f"TWR_JS_PYTHON={sys.executable}")
-          # Container jobs rebuild PATH; register tools through GITHUB_PATH.
-          # The runner prepends entries in reverse order.
-          with open(os.environ['GITHUB_PATH'], 'a') as path_file:
-              for path in reversed(managed_environment()['PATH'].split(os.pathsep)):
-                  if path:
-                      print(path, file=path_file)
-          PY
-      - name: Check local toolchains and WIT registry
-        run: |
-          for tool in wkg wasm-tools node jco; do
-            command -v "$tool" || exit 1
-          done
-          "$TWR_JS_PYTHON" -m tarawasm.cli doctor --lang js --json
-          bash scripts/add_tarantool_registry.sh
+          language: js
       - name: Build SDK archive from the locked registry contract
         run: just js-sdk
       - name: Unit tests and declarations
@@ -74,10 +37,8 @@ jobs:
           npm test
           npm run test:types
           bash tests/pack.sh
-      - name: Build, strip and validate installed-package components
-        run: bash guests/js/tests/build-components.sh
-      - name: Check current standard capabilities
-        run: bash guests/js/tests/build-capability-probes.sh
+      - name: Build test components
+        run: just sdk-components js
       - name: Released WIT coverage
         working-directory: guests/js
         run: npm run test:coverage

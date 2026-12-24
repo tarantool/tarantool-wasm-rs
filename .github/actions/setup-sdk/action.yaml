@@ -1,0 +1,57 @@
+name: Setup SDK toolchain
+description: Install the managed Go or JavaScript toolchain for SDK builds.
+
+inputs:
+  language:
+    description: SDK language (go or js).
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.13'
+    - uses: actions/checkout@v4
+      id: cli
+      with:
+        repository: mandesero/tarawasm
+        ref: bd12f414a4a54f64c231270efce78fda68efe073
+        path: .tarawasm-cli
+    - name: Install and check the toolchain
+      shell: bash
+      env:
+        SDK_LANGUAGE: ${{ inputs.language }}
+        TARAWASM_REF: ${{ steps.cli.outputs.commit }}
+      run: |
+        set -u
+        case "$SDK_LANGUAGE" in
+          go) tools=(go tinygo wkg wasm-tools wasm-opt) ;;
+          js) tools=(wkg wasm-tools node jco) ;;
+          *) echo "Unsupported language $SDK_LANGUAGE" >&2; exit 1 ;;
+        esac
+        python=$(command -v python3)
+        export PYTHONPATH="$PWD/.tarawasm-cli"
+        export TARAWASM_CONFIG_HOME="$RUNNER_TEMP/tarawasm-config"
+        export TARAWASM_DATA_HOME="$RUNNER_TEMP/tarawasm-tools"
+        export WKG_CONFIG_FILE="$RUNNER_TEMP/wkg.toml"
+        python3 -m pip install -r "$PYTHONPATH/requirements.txt"
+        python3 -m tarawasm.cli toolchain setup "$SDK_LANGUAGE" --mode local --install --yes --upgrade
+        {
+          echo "TARAWASM_REF=$TARAWASM_REF"
+          echo "PYTHONPATH=$PYTHONPATH"
+          echo "TARAWASM_CONFIG_HOME=$TARAWASM_CONFIG_HOME"
+          echo "TARAWASM_DATA_HOME=$TARAWASM_DATA_HOME"
+          echo "WKG_CONFIG_FILE=$WKG_CONFIG_FILE"
+          echo "TWR_${SDK_LANGUAGE^^}_PYTHON=$python"
+        } >> "$GITHUB_ENV"
+
+        # Container jobs rebuild PATH and prepend these entries in reverse order.
+        PATH=$(python3 - <<'PY'
+        from tarawasm.toolchains.discovery import managed_environment
+        print(managed_environment()['PATH'])
+        PY
+        )
+        for tool in "${tools[@]}"; do command -v "$tool"; done
+        "$python" -m tarawasm.cli doctor --lang "$SDK_LANGUAGE" --json
+        tr ':' '\n' <<< "$PATH" | tac >> "$GITHUB_PATH"

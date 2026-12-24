@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
-# Test fixture preparation only. Applications use tarawasm's existing commands.
 set -euo pipefail
 task_repo_root=$(cd -- "$(dirname -- "$0")/../../.." && pwd)
 task_sdk_root="$task_repo_root/guests/js"
-task_python=${TWR_JS_PYTHON:-python3}
-tarawasm() { "$task_python" -m tarawasm.cli --non-interactive "$@"; }
 bash "$task_repo_root/scripts/add_tarantool_registry.sh"
 # Prepare fixtures from the actual archive. No SDK source imports in JS guests.
 for task_fixture in base extras; do
@@ -26,12 +23,7 @@ for task_fixture in base extras; do
 done
 for task_fixture in base extras; do
     cd "$task_sdk_root/tests/components/$task_fixture"
-    tarawasm clean
-    tarawasm bind --execution local
-    tarawasm build --execution local
-    tarawasm strip --execution local sdk.wasm
-    mv sdk.strip.wasm sdk.wasm
-    wasm-tools validate sdk.wasm
+    bash "$task_repo_root/guests/tests/build-component.sh" js
     wasm-tools component wit sdk.wasm > "$task_sdk_root/dist/$task_fixture.component.wit"
 done
 if grep -Eq "docs:adder/|wasi:tls" "$task_sdk_root/dist/base.component.wit"; then
