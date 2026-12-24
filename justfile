@@ -92,7 +92,34 @@ go-sdk: patch-wkg-config
     cp -R wit/runtime "$task_module/wit/"
     COPYFILE_DISABLE=1 tar --no-xattrs --exclude='*_test.go' -czf dist/twr-go-sdk-0.1.0.tar.gz -C "$task_stage" twr-go-sdk-0.1.0
 
-# Assemble prebuilt artifacts; language toolchains are only needed by *-sdk above.
+# Build test components for an already packaged SDK.
+sdk-components language:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "$1" in
+        rust)
+            cargo build --locked --manifest-path guests/rust/tests/component/Cargo.toml --target wasm32-wasip2 --release
+            component=guests/rust/tests/component/target/wasm32-wasip2/release/rust_sdk_test.wasm
+            wasm-tools strip "$component" -o "$component.stripped"
+            mv "$component.stripped" "$component"
+            wasm-tools validate "$component"
+            ;;
+        python)
+            docker run --rm --pull=missing --platform linux/amd64 \
+                -v "$PWD:/workspace" -w /workspace \
+                --entrypoint /bin/bash "${TWR_PYTHON_IMAGE:?Set TWR_PYTHON_IMAGE to the Python SDK image}" \
+                guests/python/tests/build-components.sh
+            ;;
+        go|js|csharp)
+            bash "guests/$1/tests/build-components.sh"
+            if [[ "$1" == js ]]; then
+                bash guests/js/tests/build-capability-probes.sh
+            fi
+            ;;
+        *) echo "Unknown SDK: $1" >&2; exit 1 ;;
+    esac
+
+# Assemble prebuilt artifacts.
 package-sdk:
     python3 scripts/package_release.py sdk
 

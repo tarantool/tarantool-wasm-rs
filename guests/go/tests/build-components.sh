@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# Fixture build/installation verification, using tarawasm's existing commands.
+# Build fixtures against the installed SDK archive.
 set -euo pipefail
 task_repo_root=$(cd -- "$(dirname -- "$0")/../../.." && pwd)
 task_sdk_root="$task_repo_root/guests/go"
-task_python=${TWR_GO_PYTHON:-python3}
-tarawasm() { "$task_python" -m tarawasm.cli --non-interactive "$@"; }
 task_stage=$(mktemp -d)
 task_stage=$(cd "$task_stage" && pwd -P)
 trap 'rm -rf "$task_stage"' EXIT
@@ -27,16 +25,12 @@ for task_fixture in base extras probes; do
   printf '[overrides]\n"docs:adder" = { path = "runtime-wit" }\n' > wkg.toml
  fi
  wkg fetch --type wasm
- tarawasm bind --execution local -- --versioned
  if [[ "$task_fixture" == probes ]]; then
   # Capability audit only: asyncify remains necessary for net/http's internal goroutines.
-  tarawasm build --execution local
+  bash "$task_repo_root/guests/tests/build-component.sh" go
  else
-  tarawasm build --execution local -- -scheduler=none -panic-unwind=explicit
+  bash "$task_repo_root/guests/tests/build-component.sh" go -scheduler=none -panic-unwind=explicit
  fi
- tarawasm strip --execution local sdk.wasm
- mv sdk.strip.wasm sdk.wasm
- wasm-tools validate sdk.wasm
  cp sdk.wasm "$task_template/"
  cp wkg.lock go.sum "$task_template/"
  wasm-tools component wit sdk.wasm > "$task_sdk_root/dist/$task_fixture.component.wit"
@@ -75,5 +69,5 @@ fi
  wasm-tools --version
  wkg --version
  wasm-opt --version
- printf '%s\n' 'tarawasm: latest (native managed Go toolchain)'
+ printf 'tarawasm: %s (native managed Go toolchain)\n' "${TARAWASM_REF:-local}"
 } > "$task_sdk_root/dist/toolchain-observed.txt"
