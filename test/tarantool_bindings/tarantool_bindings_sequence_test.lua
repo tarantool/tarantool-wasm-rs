@@ -92,3 +92,77 @@ g.test_sequence_basic = function(cg)
     t.assert_equals(res, {true, 2})
 end
 
+local metadata = t.group("bindings_sequence_metadata_test")
+
+metadata.before_all(function(cg)
+    box.cfg{}
+    cg.m = wasm.load(fio.pathjoin(utils.get_test_dir(), "tarantool_bindings",
+                                  "wasm_component_test", test_group, "c",
+                                  "adder.component.wasm"))
+end)
+
+metadata.after_each(function()
+    if box.space.seq_orders then box.space.seq_orders:drop() end
+    box.schema.sequence.drop('orders_seq', {if_exists = true})
+end)
+
+metadata.after_all(function()
+    utils.cleanup_logs(fio.cwd())
+end)
+
+metadata.test_lookup_and_info = function(cg)
+    local seq = box.schema.sequence.create('orders_seq', {
+        start = -10, step = -2, min = -100, max = -1, cache = 19, cycle = true,
+    })
+    local found = wasm.call(cg.m, "t-sequence-by-name", seq.name)
+    t.assert_equals(found, {true, {id = seq.id}})
+    t.assert_equals(wasm.call(cg.m, "t-info", found[2]), {true, {
+        id = seq.id, name = seq.name,
+        start = -10, step = -2, min = -100, max = -1, cache = 19, cycle = true,
+    }})
+    t.assert_equals(seq:next(), -10)
+
+    seq:drop()
+    t.assert_equals(wasm.call(cg.m, "t-sequence-by-name", "orders_seq"), {true})
+    local missing = wasm.call(cg.m, "t-info", found[2])
+    t.assert_not(missing[1])
+    t.assert_equals(missing[2].code, box.error.NO_SUCH_SEQUENCE)
+end
+
+metadata.test_negative_cache = function(cg)
+    local seq = box.schema.sequence.create('orders_seq', {cache = -1})
+    local res = wasm.call(cg.m, "t-info", {id = seq.id})
+    t.assert_not(res[1])
+    t.assert_equals(res[2].code, box.error.ILLEGAL_PARAMS)
+    t.assert_equals(res[2].message, "Sequence cache cannot be negative")
+end
+
+metadata.test_sequence_for_space = function(cg)
+    local space = box.schema.space.create('seq_orders')
+    local sp = {id = space.id}
+    t.assert_equals(wasm.call(cg.m, "t-sequence-for-space", sp), {true})
+
+    local seq = box.schema.sequence.create('orders_seq')
+    local pk = space:create_index('primary', {
+        parts = {{field = 2, type = 'integer', path = '.id'}},
+        sequence = seq.name,
+    })
+    t.assert_equals(wasm.call(cg.m, "t-sequence-for-space", sp), {true, {
+        seq = {id = seq.id}, ["field-no"] = 1, path = '.id',
+    }})
+    pk:alter{sequence = false}
+    t.assert_equals(wasm.call(cg.m, "t-sequence-for-space", sp), {true})
+    space:drop()
+    local missing = wasm.call(cg.m, "t-sequence-for-space", sp)
+    t.assert_not(missing[1])
+    t.assert_equals(missing[2].code, box.error.NO_SUCH_SPACE)
+end
+
+metadata.test_generated_sequence = function(cg)
+    local space = box.schema.space.create('seq_orders')
+    local pk = space:create_index('primary', {sequence = true})
+    local binding = wasm.call(cg.m, "t-sequence-for-space", {id = space.id})
+    t.assert_equals(binding, {true, {
+        seq = {id = pk.sequence_id}, ["field-no"] = 0,
+    }})
+end

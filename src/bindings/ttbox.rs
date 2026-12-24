@@ -10,7 +10,7 @@ use tarantool::tuple::Tuple as TarantoolTuple;
 
 use crate::bindings::error::{handle_tarantool_error, map_tarantool_error};
 
-fn lookup_result<T>(found: Option<T>) -> Result<Option<T>, BoxError> {
+pub(super) fn lookup_result<T>(found: Option<T>) -> Result<Option<T>, BoxError> {
     match found {
         Some(value) => Ok(Some(value)),
         None => match tarantool::error::BoxError::maybe_last() {
