@@ -28,9 +28,6 @@ jobs:
       - name: Go SDK static checks
         working-directory: guests/go
         run: go vet ./...
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: just@1.58.0
       - uses: ./.github/actions/setup-sdk
         with:
           language: go

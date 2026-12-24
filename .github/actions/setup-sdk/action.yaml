@@ -9,6 +9,17 @@ inputs:
 runs:
   using: composite
   steps:
+    - uses: ./.github/actions/setup-rust
+      with:
+        rustflags: ''
+    - uses: ./.github/actions/setup-wit
+      with:
+        fetch: 'false'
+      env:
+        WKG_CONFIG_FILE: ${{ runner.temp }}/wkg.toml
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: just@1.58.0,wasm-tools@1.261.0
     - uses: actions/setup-python@v5
       with:
         python-version: '3.13'

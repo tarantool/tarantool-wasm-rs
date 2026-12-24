@@ -24,9 +24,6 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run test:style
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: just@1.58.0
       - uses: ./.github/actions/setup-sdk
         with:
           language: js
