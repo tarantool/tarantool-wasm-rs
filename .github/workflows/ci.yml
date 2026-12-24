@@ -1,0 +1,156 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+    types: [opened, reopened, synchronize, labeled]
+  workflow_dispatch:
+    inputs:
+      suite:
+        type: choice
+        description: Test suite
+        options: [full, macos, sdk, distrib]
+        default: full
+
+permissions:
+  contents: read
+
+# A label starts an independent set of jobs for the same commit. Keep push
+# and manual runs independent even when they refer to the same SHA.
+concurrency:
+  group: >-
+    ${{ github.event_name == 'pull_request' &&
+        format('ci-{0}-{1}', github.event.number,
+          github.event.action == 'labeled' && format('label-{0}', github.event.label.name) || 'base') ||
+        github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    if: >-
+      ${{ !github.event.deleted &&
+      (github.event.action != 'labeled' ||
+       contains(fromJSON('["macos-ci","distrib-ci","sdk-ci","full-ci"]'), github.event.label.name)) }}
+    runs-on: ubuntu-20.04-self-hosted
+    # The Ubuntu 20.04 host Git is too old for checkout's sparse mode.
+    container:
+      image: docker.io/tarantool/testing:ubuntu-jammy
+    timeout-minutes: 10
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+      checks: ${{ steps.plan.outputs.checks }}
+      languages: ${{ steps.plan.outputs.languages }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          sparse-checkout: .github/scripts
+      - name: Test CI selection
+        run: python3 .github/scripts/test_ci_plan.py
+      - id: plan
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 .github/scripts/ci_plan.py
+
+  lint:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs), 'lint')
+    uses: ./.github/workflows/lint.yml
+    with:
+      checks: ${{ needs.plan.outputs.checks }}
+
+  build:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs), 'build')
+    uses: ./.github/workflows/build.yml
+
+  debug:
+    needs: build
+    uses: ./.github/workflows/debug.yml
+
+  release:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs), 'release')
+    uses: ./.github/workflows/release.yml
+
+  ssl:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs), 'ssl')
+    uses: ./.github/workflows/ssl.yml
+
+  sdk:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs), 'sdk')
+    uses: ./.github/workflows/sdk.yml
+    with:
+      languages: ${{ needs.plan.outputs.languages }}
+
+  integration:
+    needs: [plan, build, release, sdk]
+    # One host may be skipped. Never substitute a debug host for a failed release.
+    if: >-
+      ${{ !cancelled() && needs.sdk.result == 'success' &&
+      (needs.release.result == 'success' ||
+       (!contains(fromJSON(needs.plan.outputs.jobs), 'release') && needs.build.result == 'success')) }}
+    uses: ./.github/workflows/integration.yml
+    with:
+      host: ${{ needs.release.result == 'success' && 'sdk-host-linux-amd64' || 'debug-host' }}
+      languages: ${{ needs.plan.outputs.languages }}
+
+  distrib:
+    needs: [plan, release]
+    if: contains(fromJSON(needs.plan.outputs.jobs), 'distrib')
+    uses: ./.github/workflows/distrib.yml
+
+  macos:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs), 'macos')
+    uses: ./.github/workflows/macos.yml
+
+  package:
+    needs: [plan, release, sdk, macos]
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success' && needs.sdk.result == 'success' &&
+      contains(fromJSON(needs.plan.outputs.jobs), 'package') &&
+      (!contains(fromJSON(needs.plan.outputs.jobs), 'macos') || needs.macos.result == 'success') }}
+    uses: ./.github/workflows/package.yml
+
+  check:
+    # A label must never overwrite the required status of the base run.
+    name: >-
+      ${{ github.event.action == 'labeled' && format('check ({0})', github.event.label.name) ||
+          github.event_name == 'workflow_dispatch' && format('check (manual {0})', inputs.suite) ||
+          'check' }}
+    needs: [plan, lint, build, debug, release, ssl, sdk, integration, distrib, macos, package]
+    if: always() && needs.plan.result != 'skipped'
+    runs-on: ubuntu-20.04-self-hosted
+    timeout-minutes: 5
+    steps:
+      - name: Require every selected job
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          results = json.loads(os.environ['RESULTS'])
+          if results['plan']['result'] != 'success':
+              raise SystemExit('CI planning failed')
+          expected = json.loads(results['plan']['outputs']['jobs'])
+          for job in expected:
+              if results[job]['result'] != 'success':
+                  raise SystemExit(f"{job} was {results[job]['result']}")
+          PY
+
+  publish:
+    needs: [check, package]
+    if: >-
+      github.event_name == 'push' && !github.event.deleted &&
+      startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      prerelease: ${{ needs.package.outputs.prerelease == 'true' }}

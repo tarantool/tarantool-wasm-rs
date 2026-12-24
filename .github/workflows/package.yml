@@ -1,10 +1,10 @@
-name: Prepare release artifacts
+name: package
 
 on:
   workflow_call:
     outputs:
       prerelease:
-        description: Whether the package version is a prerelease.
+        description: Whether the package version is a prerelease
         value: ${{ jobs.package.outputs.prerelease }}
 
 permissions:
@@ -43,6 +43,7 @@ jobs:
           name: sdk-host-linux-amd64
           path: release-input/
       - uses: actions/download-artifact@v4
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         with:
           name: runtime-macos-arm64
           path: dist/
@@ -76,12 +77,15 @@ jobs:
           from pathlib import Path
           import tomllib
           version = tomllib.loads(Path('Cargo.toml').read_text())['package']['version']
-          assert os.environ['GITHUB_REF'] == f'refs/tags/v{version}', \
-              f'Release tag must be v{version}'
-          expected = {f'tarantool-wasm-{version}-{suffix}' for suffix in (
-              'linux-x86_64.so', 'macos-arm64.dylib', 'sdk.tar.gz',
-          )}
-          assert {path.name for path in Path('dist').iterdir()} == expected
+          suffixes = ['linux-x86_64.so', 'sdk.tar.gz']
+          ref = os.environ['GITHUB_REF']
+          if os.environ['GITHUB_EVENT_NAME'] == 'push' and ref.startswith('refs/tags/v'):
+              if ref != f'refs/tags/v{version}':
+                  raise SystemExit(f'Release tag must be v{version}')
+              suffixes.append('macos-arm64.dylib')
+          expected = {f'tarantool-wasm-{version}-{suffix}' for suffix in suffixes}
+          if {path.name for path in Path('dist').iterdir()} != expected:
+              raise SystemExit(f'Expected release files {sorted(expected)}')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               prerelease = '-' in version.split('+')[0]
               output.write(f'prerelease={str(prerelease).lower()}\n')

@@ -1,0 +1,39 @@
+name: distrib
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  distrib:
+    name: distrib (${{ matrix.os }}, ${{ matrix.version || '3' }})
+    runs-on: ubuntu-20.04-self-hosted
+    container:
+      image: ${{ matrix.image }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: jammy, image: 'tarantool/testing:ubuntu-jammy'}
+          - {os: bookworm, image: 'packpack/packpack:debian-bookworm'}
+          - {os: fedora-39, image: 'packpack/packpack:fedora-39'}
+          - {os: centos-8, image: 'packpack/packpack:centos-8'}
+          - {os: redos-7.3, image: 'packpack/packpack:redos-7.3'}
+          - {os: astra-1.7, image: 'packpack/packpack:astra-1.7'}
+          - {os: jammy, image: 'tarantool/testing:ubuntu-jammy', version: '3.6'}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-tarantool
+        with:
+          version: ${{ matrix.version || '3' }}
+      - name: Run all tests
+        run: timeout --kill-after=10s 1800s luatest -v -l luatest.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: distro-${{ strategy.job-index }}-log
+          path: luatest.log
+          if-no-files-found: warn

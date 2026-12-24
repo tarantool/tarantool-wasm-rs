@@ -1,0 +1,23 @@
+name: ssl
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  ssl:
+    runs-on: ubuntu-20.04-self-hosted
+    container:
+      image: packpack/packpack:centos-8
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-openssl
+      - uses: ./.github/actions/setup-rust
+        with:
+          rustflags: ''
+          cache-key: centos8-ssl
+      - name: Test standalone SSL host
+        run: cargo test --locked --release --target x86_64-unknown-linux-gnu -p twr-python-ssl-host --lib
