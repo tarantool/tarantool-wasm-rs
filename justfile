@@ -160,3 +160,7 @@ install-luatest:
 
 test *args:
     PATH="$PWD/.rocks/bin:$PATH" luatest -v -l luatest.log "$@"
+
+# Test prebuilt SDKs (rust, csharp, go, js, python). Defaults to all SDKs and compatibility.
+test-sdk *languages:
+    @bash guests/tests/test-runtime.sh "$@"
