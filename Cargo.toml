@@ -35,11 +35,25 @@ python-ssl-compat = ["dep:twr-python-ssl-host"]
 [workspace]
 members = ["guests/python/ports/ssl/host"]
 
+# Speed up JIT compilation of test components without disabling debug assertions.
+[profile.ci-dev]
+inherits = "dev"
+debug = 0
+
+[profile.ci-dev.package."*"]
+opt-level = 1
+
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+
+[profile.ci-release]
+inherits = "release"
+opt-level = 2
+lto = "off"
+codegen-units = 16
 
 [lib]
 crate-type = ["cdylib"]
