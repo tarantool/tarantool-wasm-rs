@@ -1,0 +1,52 @@
+name: sdk-go
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-20.04-self-hosted
+    container:
+      image: docker.io/tarantool/testing:ubuntu-jammy
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.2'
+          cache-dependency-path: guests/go/go.sum
+      - name: Format all Go sources in guests
+        shell: bash
+        run: |
+          mapfile -d '' files < <(git ls-files -z 'guests/**/*.go')
+          gofmt -l "${files[@]}" > "$RUNNER_TEMP/gofmt-files"
+          cat "$RUNNER_TEMP/gofmt-files"
+          test ! -s "$RUNNER_TEMP/gofmt-files"
+      - name: Go SDK static checks
+        working-directory: guests/go
+        run: go vet ./...
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.58.0
+      - uses: ./.github/actions/setup-sdk
+        with:
+          language: go
+      - name: Build SDK archive
+        run: just go-sdk
+      - name: Unit tests and archive installation
+        working-directory: guests/go
+        run: |
+          go test -vet=off -race ./...
+          bash tests/pack.sh
+      - name: Build test components
+        run: just sdk-components go
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-sdk
+          path: |
+            guests/go/dist/
+            guests/go/tests/components/*/*.wasm
+          if-no-files-found: error

@@ -1,0 +1,87 @@
+name: integration
+
+on:
+  workflow_call:
+    inputs:
+      host:
+        description: Linux host artifact
+        type: string
+        required: true
+      languages:
+        description: JSON array of SDKs built by sdk.yml
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-20.04-self-hosted
+    container:
+      image: docker.io/tarantool/testing:ubuntu-jammy
+      options: --tmpfs /tmp:rw,exec,mode=1777
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-tarantool
+        with:
+          host: ${{ inputs.host }}
+      - uses: actions/download-artifact@v4
+        if: contains(fromJSON(inputs.languages), 'rust')
+        with:
+          name: rust-components
+          path: guests/rust/tests/component/target/wasm32-wasip2/release/
+      - uses: actions/download-artifact@v4
+        if: contains(fromJSON(inputs.languages), 'csharp')
+        with:
+          name: csharp-sdk
+          path: guests/csharp/dist/
+      - uses: actions/download-artifact@v4
+        if: contains(fromJSON(inputs.languages), 'go')
+        with:
+          name: go-sdk
+          path: guests/go/
+      - uses: actions/download-artifact@v4
+        if: contains(fromJSON(inputs.languages), 'js')
+        with:
+          name: js-sdk
+          path: guests/js/
+      - name: Remove checked-in Python fixtures before downloading fresh components
+        if: contains(fromJSON(inputs.languages), 'python')
+        shell: bash
+        run: rm -f guests/python/interpreter/*.wasm guests/python/tests/components/*/*.wasm
+      - uses: actions/download-artifact@v4
+        if: contains(fromJSON(inputs.languages), 'python')
+        with:
+          name: python-components
+          path: guests/python/
+      - uses: ./.github/actions/setup-python
+        if: contains(fromJSON(inputs.languages), 'python')
+      - name: Install Python test dependencies
+        if: contains(fromJSON(inputs.languages), 'python')
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y libssl3
+          python3 -m pip install -r guests/python/interpreter/requirements-build.txt
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.58.0
+      - name: Run SDK tests
+        shell: bash
+        env:
+          LANGUAGES: ${{ join(fromJSON(inputs.languages), ' ') }}
+        run: |
+          read -r -a languages <<< "${LANGUAGES:?No SDKs selected}"
+          just test-sdk "${languages[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sdk-logs
+          path: |
+            target/sdk-logs/
+            guests/go/dist/capabilities-observed.json
+            guests/go/dist/toolchain-observed.txt
+            guests/js/dist/capabilities-observed.json
+          if-no-files-found: warn

@@ -42,6 +42,15 @@ jobs:
   sdk:
     needs: linux
     uses: ./.github/workflows/sdk.yml
+    with:
+      languages: &languages '["rust","python","go","js","csharp"]'
+
+  integration:
+    needs: sdk
+    uses: ./.github/workflows/integration.yml
+    with:
+      host: sdk-host-linux-amd64
+      languages: *languages
 
   macos:
     if: ${{ !github.event.deleted && startsWith(github.ref, 'refs/tags/v') }}
@@ -49,7 +58,7 @@ jobs:
 
   artifacts:
     if: ${{ !github.event.deleted && startsWith(github.ref, 'refs/tags/v') }}
-    needs: [lint, udeps, debug, linux, distributions, sdk, macos]
+    needs: [lint, udeps, debug, linux, distributions, sdk, integration, macos]
     uses: ./.github/workflows/release-artifacts.yaml
 
   release:

@@ -1,0 +1,53 @@
+name: sdk-python
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Docker bind mounts need the runner's checkout path.
+    runs-on: ubuntu-20.04-self-hosted
+    timeout-minutes: 135
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: ./.github/actions/setup-python
+      - name: Install test dependencies
+        run: python3 -m pip install msgpack==1.0.3 ruff==0.15.4
+      - name: Check maintained Python sources in guests
+        run: git ls-files -z 'guests/**/*.py' | xargs -0 ruff check --force-exclude
+      - name: Unit tests
+        run: python3 -m unittest discover -s guests/python/tests/unit -p '*_test.py'
+      - uses: ./.github/actions/setup-rust
+        with:
+          rustflags: ''
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.58.0
+      - uses: ./.github/actions/setup-wit
+        with:
+          fetch: 'false'
+      - name: Build wheel and guests
+        env:
+          TWR_PYTHON_IMAGE: mandeser0/tarawasm@sha256:37dfba6f1203968fa7ed8c16b1e44632322d92b10bab39f6930986f176f99728
+        run: |
+          just python-sdk
+          # A missing build output must never fall back to a tracked fixture.
+          rm -f guests/python/interpreter/*.wasm guests/python/tests/components/*/*.wasm
+          just sdk-components python
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-sdk
+          path: guests/python/dist/*.whl
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-components
+          path: |
+            guests/python/interpreter/*.wasm
+            guests/python/tests/components/*/*.wasm
+          if-no-files-found: error

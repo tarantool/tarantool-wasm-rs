@@ -1,0 +1,83 @@
+name: sdk-csharp
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-20.04-self-hosted
+    container:
+      image: mcr.microsoft.com/dotnet/sdk:10.0.402
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check maintained C# sources in guests
+        shell: bash
+        run: |
+          mapfile -d '' files < <(git ls-files -z 'guests/**/*.cs')
+          dotnet format whitespace --folder . --verify-no-changes --include "${files[@]}"
+
+  build:
+    runs-on: ubuntu-20.04-self-hosted
+    timeout-minutes: 150
+    env:
+      CSHARP_REF: 2225d8f0bdbbb0a025ec81dbb660ec45f34e9a1d
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          rustflags: ''
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.58.0
+      - uses: ./.github/actions/setup-wit
+        with:
+          fetch: 'false'
+      - name: Cache C# toolchain
+        id: image
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/csharp-image/
+          key: csharp-linux-amd64-${{ env.CSHARP_REF }}
+      - uses: actions/checkout@v4
+        if: steps.image.outputs.cache-hit != 'true'
+        with:
+          repository: mandesero/tarawasm
+          ref: ${{ env.CSHARP_REF }}
+          path: .tarawasm-cli
+      - uses: docker/setup-buildx-action@v3
+        if: steps.image.outputs.cache-hit != 'true'
+        with:
+          version: v0.38.0
+          driver: docker
+      # Keep the runner's Docker runtime on its Ubuntu 20.04 kernel.
+      - name: Load or build C# toolchain
+        env:
+          CACHE_HIT: ${{ steps.image.outputs.cache-hit }}
+        run: |
+          # Concurrent jobs on a shared daemon must not change each other's tags.
+          cache="$RUNNER_TEMP/csharp-image"
+          if [[ "$CACHE_HIT" == true ]]; then
+            docker load --input "$cache/image.tar"
+          else
+            mkdir -p "$cache"
+            docker buildx build --builder "$(docker context show)" \
+              --platform linux/amd64 --load --target csharp --iidfile "$cache/id" .tarawasm-cli
+            docker save --output "$cache/image.tar" "$(cat "$cache/id")"
+          fi
+          echo "TWR_CSHARP_IMAGE=$(cat "$cache/id")" >> "$GITHUB_ENV"
+      - name: Codec tests, NuGet package and components
+        run: |
+          just csharp-sdk
+          docker run --rm --pull=never --platform linux/amd64 \
+            -v "$PWD:/work" -w /work/guests/csharp "$TWR_CSHARP_IMAGE" \
+            dotnet run --project tests/unit/Unit.csproj -c Release
+          just sdk-components csharp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: csharp-sdk
+          path: guests/csharp/dist/
+          if-no-files-found: error
