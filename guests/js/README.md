@@ -133,22 +133,20 @@ With Node.js and a configured `wkg` registry, use the same installed package,
 `main.js` and WIT world:
 
 ```sh
-npm install --save-dev @bytecodealliance/jco@1.37.0 \
-  @bytecodealliance/componentize-js@0.23.0
-npm pkg set 'overrides.@bytecodealliance/componentize-js.@bytecodealliance/preview2-shim=0.17.8'
-npm install
+npm install --save-dev --save-exact @bytecodealliance/jco@1.44.0 \
+  @bytecodealliance/componentize-js@0.25.1
 wkg fetch --type wasm
 npx --no-install jco componentize main.js --bundle --wit wit \
-  --world-name users -o users.wasm --disable clocks http random fetch-event
+  --world-name users -o users.wasm --disable http random fetch-event
 wasm-tools strip users.wasm -o users.strip.wasm
 mv users.strip.wasm users.wasm
 wasm-tools validate users.wasm
 ```
 
-`--bundle` is required for npm imports. The ComponentizeJS dependency uses
-preview2-shim 0.17.8 in the verified toolchain; the override preserves its
-filesystem preinitialization behavior. When using the ComponentizeJS CLI
-itself, bundle the ESM source first and leave WIT import specifiers external:
+`--bundle` is required for npm imports. Commit `package-lock.json` and use
+`npm ci` for subsequent builds to keep the same WASI adapter. When using the
+ComponentizeJS CLI itself, bundle the ESM source first and leave WIT import
+specifiers external.
 
 Create `rolldown.config.js`:
 
@@ -161,23 +159,20 @@ export default {
 ```
 
 ```sh
-npm install --save-dev rolldown@1.2.13
+npm install --save-dev rolldown@1.6.0
 npx --no-install rolldown --config rolldown.config.js
 npx --no-install componentize-js bundled.js --wit wit --world-name users \
-  -o users.wasm --disable clocks http random fetch-event
+  -o users.wasm --disable http random fetch-event
 wasm-tools strip users.wasm -o users.strip.wasm
 mv users.strip.wasm users.wasm
 wasm-tools validate users.wasm
 ```
 
-Verified Docker/direct builds used Node.js 24.21.0; local tarawasm builds and
-unit/declaration checks used Node.js 25.9.0. Both build profiles used Jco 1.37.0,
-ComponentizeJS 0.23.0,
-preview2-shim 0.17.8, Jco standard adapters 0.7.0, Rolldown 1.2.13, `wkg` 0.16.1 and
-`wasm-tools` 1.261.0. Declaration checks used TypeScript 5.9.3.
-`sdk-manifest.json` records compatibility versions. Docker examples use
-tarawasm's `latest` tag; CI uses the latest Git `master` with local tools.
-WIT dependency locks are kept separately.
+The SDK lockfile selects Jco 1.44.0, ComponentizeJS 0.25.1, its preview2-shim
+0.29.0, Jco standard adapters 0.12.3 and Rolldown 1.6.0. Direct builds use
+`wkg` 0.16.1 and `wasm-tools` 1.261.0. CI also tests the installed SDK with
+the separate toolchain managed by tarawasm. WIT dependencies have their own
+locks.
 
 ## Lua callbacks and raw bindings
 
@@ -285,10 +280,21 @@ open callbacks only inside runtime exports. See the
 
 HTTP fetch requires enabling the compiler's HTTP feature, for example
 `tarawasm build -- --enable http`; it is disabled in tarawasm's JS defaults.
-The host's socket policy does not restrict WASI HTTP. Raw sockets and Node network
-adapters have unresolved toolchain compatibility failures in the verified
-versions; the SDK does not provide network wrappers. Built-in capability probes
-record these failures separately from successful network exchanges.
+The host's socket policy does not restrict WASI HTTP.
+
+### TCP and DNS
+
+For TCP clients, use [`node:net`](tests/components/node-net/main.js) with the
+Jco build above. Jco adds WASI socket imports to the WIT directory during
+bundling. Keep clocks enabled for the adapter's `setTimeout` callbacks.
+The host must provide the optional WASI `network-error-code` function.
+Components built with older Jco versions that import a nonstandard
+`network.noop` method need to be rebuilt.
+
+For direct WASI sockets and DNS, see the [socket example](tests/components/sockets/).
+It uses `wasi:sockets@0.2.12` and releases streams, pollables and sockets after
+each call. Both TCP paths respect the host's `allow_tcp` and `inherit_network`
+settings. DNS lookup also requires `allow_ip_name_lookup`.
 
 ## Development checks
 
@@ -342,7 +348,9 @@ audit uses `tests/build-capability-probes.sh` and
 `TWR_JS_HTTPS_PROBE_URL`; skipped or classified failures do not count as verified
 network support.
 
-Run the capability audit separately, with the same guest toolchains and host:
+The TCP and DNS checks require the local Jco installed by `npm ci` in
+`guests/js`. The built-in compression and HTTP checks use tarawasm.
+Run the capability audit separately:
 
 ```sh
 bash guests/js/tests/build-capability-probes.sh

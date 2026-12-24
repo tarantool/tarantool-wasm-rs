@@ -50,9 +50,8 @@ export function exchange(port) {
           });
         }));
   } catch (error) {
-    if (error.name === 'ReferenceError' &&
-        error.message === 'import_network_0_2_12$Network is not defined') {
-      return 'binding-error: ' + error.message;
+    if (error.payload === 'access-denied') {
+      return error.payload;
     }
     throw error;
   }

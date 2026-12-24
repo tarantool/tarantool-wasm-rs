@@ -12,18 +12,17 @@
     "unit_node": "25.9.0",
     "typescript": "5.9.3",
     "wasm_verified": true,
-    "componentize_js": "0.23.0",
-    "jco": "1.37.0",
+    "componentize_js": "0.25.1",
+    "jco": "1.44.0",
     "wasm_tools": "1.261.0",
-    "jco_std": "0.7.0",
-    "preview2_shim": "0.17.8",
+    "jco_std": "0.12.3",
+    "preview2_shim": "0.29.0",
     "component_node": "24.21.0",
     "local_component_node": "25.9.0",
     "wkg": "0.16.1",
-    "componentize_py": "0.25.1",
-    "verified_on": "2026-10-08",
-    "host_tarantool": "3.7.0-0-g78b01ac",
-    "rolldown": "1.2.13"
+    "verified_on": "2026-12-24",
+    "host_tarantool": "3.9.0-entrypoint-63-g0bf19dcc6",
+    "rolldown": "1.6.0"
   },
   "stages": {
     "implemented": [

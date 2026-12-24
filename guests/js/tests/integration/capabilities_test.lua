@@ -17,7 +17,6 @@ end)
 
 local function with_module(path, options, fn)
     local module = wasm.load(fio.pathjoin(root, path), options)
-
     local ok, value = pcall(fn, module)
 
     wasm.drop(module)
@@ -29,6 +28,7 @@ local function with_module(path, options, fn)
 end
 
 local function with_server(http, fn)
+    local received_ping = false
     local server = assert(socket.tcp_server('127.0.0.1', 0, function(client)
         if http then
             assert(client:read({delimiter = '\r\n\r\n', chunk = 4096}, 5))
@@ -38,9 +38,9 @@ local function with_server(http, fn)
             )
         else
             assert(client:read('\n', 5) == 'ping\n')
+            received_ping = true
             client:write('pong')
         end
-        client:close()
     end))
 
     local ok, value = pcall(fn, server:name().port)
@@ -49,6 +49,9 @@ local function with_server(http, fn)
         error(value, 0)
     end
 
+    if not http then
+        t.assert(received_ping)
+    end
     return value
 end
 
@@ -126,52 +129,41 @@ g.test_node_zlib_requires_another_host_abi = function()
         {status = 'unsupported-host-import', detail = tostring(value)}
 end
 
-for _, profile in ipairs({'fresh'}) do
-    g['test_' .. profile .. '_wasi_sockets_audit'] = function()
-        with_server(false, function(port)
-            with_module('sockets/' .. profile .. '.wasm', {}, function(module)
-                local result = wasm.call(module, 'exchange', port)
-                if result == 'pong' then
-                    t.assert_equals(result, 'pong')
-                    t.assert(
-                        json.decode(wasm.call(module, 'resolve', 'localhost'))
-                    )
-                    observations[profile].sockets =
-                        {status = 'tcp-and-dns-executed'}
-                else
-                    t.assert_equals(
-                        result,
-                        'binding-error: import_network_0_2_12$Network'
-                            .. ' is not defined'
-                    )
-                    observations[profile].sockets = {
-                        status = 'generated-binding-runtime-failure',
-                        detail = result,
-                    }
-                end
-            end)
+local function check_tcp(path)
+    with_server(false, function(port)
+        with_module(path, {}, function(module)
+            t.assert_equals(wasm.call(module, 'exchange', port), 'pong')
         end)
-    end
+        for _, policy in ipairs({{allow_tcp = false}, {inherit_network = false}}) do
+            with_module(path, policy, function(module)
+                t.assert_equals(
+                    wasm.call(module, 'exchange', port),
+                    'access-denied'
+                )
+            end)
+        end
+    end)
+end
+
+g.test_fresh_wasi_sockets_audit = function()
+    local path = 'sockets/fresh.wasm'
+    check_tcp(path)
+    with_module(path, {}, function(module)
+        local address = json.decode(wasm.call(module, 'resolve', 'localhost'))
+
+        if address.tag == 'ipv4' then
+            t.assert_equals(address.val, {127, 0, 0, 1})
+        else
+            t.assert_equals(address.tag, 'ipv6')
+            t.assert_equals(address.val, {0, 0, 0, 0, 0, 0, 0, 1})
+        end
+    end)
+    observations.fresh.sockets = {status = 'tcp-and-dns-executed'}
 end
 
 g.test_fresh_node_net_audit = function()
-    local file =
-        assert(io.open('guests/js/dist/node-net-build-status.txt', 'r'))
-    local status = file:read('*a')
-    file:close()
-    if status:match('^known%-build%-failure:') then
-        observations.node_net = {status = 'build-failure', detail = status}
-
-        t.assert_not(fio.stat(fio.pathjoin(root, 'node-net/fresh.wasm')))
-    else
-        t.assert_equals(status, 'built\n')
-        with_server(false, function(port)
-            with_module('node-net/fresh.wasm', {}, function(module)
-                t.assert_equals(wasm.call(module, 'exchange', port), 'pong')
-            end)
-        end)
-        observations.node_net = {status = 'tcp-executed'}
-    end
+    check_tcp('node-net/fresh.wasm')
+    observations.node_net = {status = 'tcp-executed'}
 end
 
 local https_url = os.getenv('TWR_JS_HTTPS_PROBE_URL')

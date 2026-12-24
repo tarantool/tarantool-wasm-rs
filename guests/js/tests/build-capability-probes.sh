@@ -22,9 +22,12 @@ for task_mode in default http; do
     mv sdk.wasm "$task_out"
     wasm-tools validate "$task_out"
 done
+# Use the SDK lockfile for direct Jco builds. The global tarawasm compiler
+# can resolve a different WASI adapter through ComponentizeJS.
+task_jco="$task_sdk_root/node_modules/.bin/jco"
 cd "$task_sdk_root/tests/components/sockets"
 wkg fetch --type wasm
-jco componentize main.js --wit wit --world-name probe -o fresh.wasm --disable all --enable stdio
+"$task_jco" componentize main.js --wit wit --world-name probe -o fresh.wasm --disable all --enable stdio
 wasm-tools strip fresh.wasm -o probe.tmp
 mv probe.tmp fresh.wasm
 wasm-tools validate fresh.wasm
@@ -40,14 +43,14 @@ for task_name in node-zlib node-net; do
     cd "$task_dir"
     rm -f "$task_sdk_root/tests/components/$task_name/fresh.wasm"
     task_log="$task_sdk_root/dist/$task_name-build.log"
-    if jco componentize main.js --bundle --wit wit --world-name probe -o fresh.wasm --disable all --enable stdio > "$task_log" 2>&1; then
-        wasm-tools strip fresh.wasm -o "$task_sdk_root/tests/components/$task_name/fresh.wasm"
-        wasm-tools validate "$task_sdk_root/tests/components/$task_name/fresh.wasm"
-        printf 'built\n' > "$task_sdk_root/dist/$task_name-build-status.txt"
-    elif [[ "$task_name" == node-net ]] && grep -q "missing function.*network-error-code" "$task_log"; then
-        printf 'known-build-failure: wasi:sockets/network@0.2.10 network-error-code\n' > "$task_sdk_root/dist/node-net-build-status.txt"
-    else
+    task_features=(stdio)
+    # The node:net adapter uses setTimeout to schedule socket events.
+    if [[ "$task_name" == node-net ]]; then task_features+=(clocks); fi
+    "$task_jco" componentize main.js --bundle --wit wit --world-name probe \
+        -o fresh.wasm --disable all --enable "${task_features[@]}" > "$task_log" 2>&1 || {
         cat "$task_log" >&2
         exit 1
-    fi
+    }
+    wasm-tools strip fresh.wasm -o "$task_sdk_root/tests/components/$task_name/fresh.wasm"
+    wasm-tools validate "$task_sdk_root/tests/components/$task_name/fresh.wasm"
 done

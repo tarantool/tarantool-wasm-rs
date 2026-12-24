@@ -49,6 +49,8 @@
     "format": "node tests/style.js --fix"
   },
   "devDependencies": {
+    "@bytecodealliance/componentize-js": "0.25.1",
+    "@bytecodealliance/jco": "1.44.0",
     "@stylistic/eslint-plugin": "5.10.0",
     "clang-format": "1.8.0",
     "eslint": "10.12.0",
