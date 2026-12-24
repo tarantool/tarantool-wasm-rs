@@ -65,7 +65,11 @@ pub(super) fn runtime_config(with_fuel: bool, cache: Option<Cache>) -> Config {
 
 pub(super) fn build_runtime_linker(engine: &Engine) -> Linker<SyncWasmStates> {
     let mut linker = Linker::<SyncWasmStates>::new(engine);
-    let _ = wasmtime_wasi::p2::add_to_linker_async(&mut linker);
+    // Jco's node:net adapter imports this optional WASI socket error decoder.
+    let mut wasi = wasmtime_wasi::p2::bindings::LinkOptions::default();
+    wasi.network_error_code(true);
+    wasmtime_wasi::p2::add_to_linker_with_options_async(&mut linker, &wasi)
+        .expect("WASI Preview 2 linker registration must succeed");
     let _ = wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker);
 
     let mut opts = LinkOptions::default();

@@ -341,7 +341,6 @@ func streamError(e streams.StreamError) error {
 	}
 	h := *e.LastOperationFailed()
 	defer h.ResourceDrop()
-	// network-error-code is an unstable WASI feature not enabled by this host.
-	// Keep stable io/error diagnostics without adding that optional import.
+	// Keep stable io/error diagnostics for hosts without network-error-code.
 	return errors.New("network: " + h.ToDebugString())
 }
