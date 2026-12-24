@@ -17,14 +17,14 @@ jobs:
       - uses: ./.github/actions/setup-openssl
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: jammy-debug
+          cache-key: jammy-ci-dev
       - uses: ./.github/actions/setup-wit
       - name: Build and test workspace
         run: |
-          cargo build --locked --timings
-          cargo test --locked --workspace --lib
+          cargo build --locked --profile ci-dev --timings
+          cargo test --locked --profile ci-dev --workspace --lib
           mkdir -p dist
-          cp target/debug/libtarantool_wasm_rs.so dist/wasm.so
+          cp target/ci-dev/libtarantool_wasm_rs.so dist/wasm.so
       - uses: actions/upload-artifact@v4
         with:
           name: debug-host

@@ -12,19 +12,24 @@ jobs:
     container:
       image: packpack/packpack:centos-8
     timeout-minutes: 90
+    env:
+      BUILD_PROFILE: >-
+        ${{ github.event_name == 'pull_request' &&
+            !contains(github.event.pull_request.labels.*.name, 'full-ci') &&
+            'ci-release' || 'release' }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-openssl
       - uses: ./.github/actions/setup-rust
         with:
           rustflags: ''
-          cache-key: centos8-release
+          cache-key: centos8-${{ env.BUILD_PROFILE }}
       - uses: ./.github/actions/setup-wit
       - name: Build portable host
         run: |
-          cargo build --locked --release --timings --target x86_64-unknown-linux-gnu
+          cargo build --locked --profile "$BUILD_PROFILE" --timings --target x86_64-unknown-linux-gnu
           mkdir -p dist
-          cp target/x86_64-unknown-linux-gnu/release/libtarantool_wasm_rs.so dist/wasm.so
+          cp "target/x86_64-unknown-linux-gnu/$BUILD_PROFILE/libtarantool_wasm_rs.so" dist/wasm.so
       - uses: actions/upload-artifact@v4
         with:
           name: sdk-host-linux-amd64
