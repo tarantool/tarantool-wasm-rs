@@ -10,10 +10,10 @@ import {KeyDef, Tuple, TupleCursor, TupleFormat} from '../src/tuples.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const SDK_METHODS = {
-  'tarantool:tarantool/metrics@0.2.0': {
+  'tarantool:tarantool/metrics@0.3.0': {
     'uptime': 'box.metrics.uptime',
   },
-  'tarantool:tarantool/box-tuple@0.2.0': {
+  'tarantool:tarantool/box-tuple@0.3.0': {
     'new': 'box.tuple',
     'retain': 'Tuple.copy',
     'release': 'Tuple.close',
@@ -34,7 +34,7 @@ const SDK_METHODS = {
     'iterator.seek': 'TupleCursor.seek',
     'iterator.next': 'TupleCursor.read',
   },
-  'tarantool:tarantool/database@0.2.0': {
+  'tarantool:tarantool/database@0.3.0': {
     'schema-version': 'box.schemaVersion',
     'space-by-name': 'Space.id',
     'index-by-name': 'Index.id',
@@ -45,7 +45,7 @@ const SDK_METHODS = {
     'delete': 'Index.delete',
     'truncate': 'Space.truncate',
   },
-  'tarantool:tarantool/error@0.2.0': {
+  'tarantool:tarantool/error@0.3.0': {
     'new': 'box.error.new',
     'new-with-location': 'box.error.new',
     'set': 'box.error.set',
@@ -53,7 +53,7 @@ const SDK_METHODS = {
     'clear': 'box.error.clear',
     'to-string': 'box.error.format',
   },
-  'tarantool:tarantool/index@0.2.0': {
+  'tarantool:tarantool/index@0.3.0': {
     'tuple-count': 'Index.tupleCount',
     'memory-size': 'Index.memorySize',
     'random': 'Index.random',
@@ -64,7 +64,7 @@ const SDK_METHODS = {
     'iterator.new': 'Index.iter',
     'iterator.next': 'IndexIterator.next',
   },
-  'tarantool:tarantool/key-def@0.2.0': {
+  'tarantool:tarantool/key-def@0.3.0': {
     'new': 'box.keyDef',
     'duplicate': 'KeyDef.copy',
     'merge': 'KeyDef.merge',
@@ -76,25 +76,28 @@ const SDK_METHODS = {
     'extract-key': 'KeyDef.extractKey',
     'validate-tuple': 'KeyDef.validateTuple',
   },
-  'tarantool:tarantool/log@0.2.0': {
+  'tarantool:tarantool/log@0.3.0': {
     'write': 'box.log.write',
   },
-  'tarantool:tarantool/msgpack@0.2.0': {
+  'tarantool:tarantool/msgpack@0.3.0': {
     'from-json': 'box.msgpack.fromJson',
     'to-json': 'box.msgpack.toJson',
   },
-  'tarantool:tarantool/sequence@0.2.0': {
+  'tarantool:tarantool/sequence@0.3.0': {
+    'sequence-by-name': 'box.sequenceByName',
+    'info': 'Sequence.info',
+    'sequence-for-space': 'box.sequenceForSpace',
     'next': 'Sequence.next',
     'current': 'Sequence.current',
     'set': 'Sequence.set',
     'reset': 'Sequence.reset',
   },
-  'tarantool:tarantool/session@0.2.0': {
+  'tarantool:tarantool/session@0.3.0': {
     'current': 'box.session.current',
     'broadcast': 'box.session.broadcastLua',
     'iproto-send': 'Session.send',
   },
-  'tarantool:tarantool/transaction@0.2.0': {
+  'tarantool:tarantool/transaction@0.3.0': {
     'id': 'box.txn.id',
     'isolation': 'box.txn.isolation',
     'begin': 'box.txn.begin',
@@ -103,7 +106,7 @@ const SDK_METHODS = {
     'set-isolation': 'box.txn.setIsolation',
     'make-synchronous': 'box.txn.makeSynchronous',
   },
-  'tarantool:tarantool/tuple-format@0.2.0': {
+  'tarantool:tarantool/tuple-format@0.3.0': {
     'default': 'box.tupleFormat',
     'new': 'box.tupleFormat',
     'retain': 'TupleFormat.copy',
@@ -128,7 +131,7 @@ const coverage = Object.fromEntries(
           ([method, sdk]) => [`${name}/${method}@${version}`, sdk]);
     }));
 const source = readFileSync(root + 'dist/released-tarantool.wit', 'utf8');
-assert.match(source, /package tarantool:tarantool@0\.2\.0;/);
+assert.match(source, /package tarantool:tarantool@0\.3\.0;/);
 const runtime = readFileSync(root + 'wit/runtime/host.wit', 'utf8');
 function functions(text, packageName, version) {
   text = text.replace(/\/\/[^\n]*/g, '');
@@ -160,7 +163,7 @@ function functions(text, packageName, version) {
   return out;
 }
 const expected = [
-  ...functions(source, 'tarantool:tarantool', '0.2.0'),
+  ...functions(source, 'tarantool:tarantool', '0.3.0'),
   ...functions(runtime, 'docs:adder', '0.1.3'),
 ].sort();
 assert.deepEqual(
@@ -218,4 +221,4 @@ assert.equal(
         host.slice(host.indexOf('interface zlib')));
 console.log(`${
     expected
-        .length} WIT functions/methods covered (75 database, 2 callback, 4 raw zlib)`);
+        .length} WIT functions/methods covered (78 database, 2 callback, 4 raw zlib)`);

@@ -2,7 +2,7 @@
 
 `adder.wasm` exports `exec(code)` and MessagePack `call(func, args)` for
 `wasm.load(path, {interpreter = true})`. It imports
-`tarantool:tarantool@0.2.0` and uses the installed Python SDK.
+`tarantool:tarantool@0.3.0` and uses the installed Python SDK.
 
 ```sh
 # From repository root:

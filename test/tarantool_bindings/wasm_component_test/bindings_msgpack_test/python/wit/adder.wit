@@ -1,9 +1,9 @@
 package docs:adder@0.1.0;
 
 world adder {
-  import tarantool:tarantool/types@0.2.0;
-  import tarantool:tarantool/msgpack@0.2.0;
-  use tarantool:tarantool/types@0.2.0.{box-error};
+  import tarantool:tarantool/types@0.3.0;
+  import tarantool:tarantool/msgpack@0.3.0;
+  use tarantool:tarantool/types@0.3.0.{box-error};
 
   export t-encode: func(data: list<u8>) -> result<list<u8>, box-error>;
   export t-decode: func(data: list<u8>) -> result<list<u8>, box-error>;

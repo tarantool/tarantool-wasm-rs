@@ -9,8 +9,8 @@ import {
     partCount,
     extractKey,
     validateTuple,
-} from 'tarantool:tarantool/key-def@0.2.0';
-import { new as boxTupleNew } from 'tarantool:tarantool/box-tuple@0.2.0';
+} from 'tarantool:tarantool/key-def@0.3.0';
+import { new as boxTupleNew } from 'tarantool:tarantool/box-tuple@0.3.0';
 
 export function tTupleNew(data) { return boxTupleNew(data) }
 export function tNew(parts) { return keyDefNew(parts) }

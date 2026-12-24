@@ -8,84 +8,84 @@ import (
 	"go.bytecodealliance.org/cm"
 )
 
-// This file contains wasmimport and wasmexport declarations for "tarantool:tarantool@0.2.0".
+// This file contains wasmimport and wasmexport declarations for "tarantool:tarantool@0.3.0".
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 [resource-drop]iterator
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 [resource-drop]iterator
 //go:noescape
 func wasmimport_IteratorResourceDrop(self0 uint32)
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 [static]iterator.new
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 [static]iterator.new
 //go:noescape
 func wasmimport_IteratorNew(tuple0 uint64, result *cm.Result[BoxErrorShape, Iterator, BoxError])
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 [method]iterator.next
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 [method]iterator.next
 //go:noescape
 func wasmimport_IteratorNext(self0 uint32, result *cm.Result[BoxErrorShape, cm.Option[TupleField], BoxError])
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 [method]iterator.position
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 [method]iterator.position
 //go:noescape
 func wasmimport_IteratorPosition(self0 uint32) (result0 uint32)
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 [method]iterator.rewind
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 [method]iterator.rewind
 //go:noescape
 func wasmimport_IteratorRewind(self0 uint32)
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 [method]iterator.seek
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 [method]iterator.seek
 //go:noescape
 func wasmimport_IteratorSeek(self0 uint32, pos0 uint32, result *cm.Result[BoxErrorShape, cm.Option[TupleField], BoxError])
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 new
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 new
 //go:noescape
 func wasmimport_New(data0 *uint8, data1 uint32, result *cm.Result[BoxErrorShape, BoxTuple, BoxError])
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 retain
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 retain
 //go:noescape
 func wasmimport_Retain(t0 uint64)
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 release
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 release
 //go:noescape
 func wasmimport_Release(t0 uint64)
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 field-count
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 field-count
 //go:noescape
 func wasmimport_FieldCount(t0 uint64) (result0 uint32)
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 byte-size
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 byte-size
 //go:noescape
 func wasmimport_ByteSize(t0 uint64) (result0 uint64)
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 to-bytes
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 to-bytes
 //go:noescape
 func wasmimport_ToBytes(t0 uint64, result *cm.Result[BoxErrorShape, MsgpackValue, BoxError])
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 format
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 format
 //go:noescape
 func wasmimport_Format(t0 uint64) (result0 uint64)
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 field
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 field
 //go:noescape
 func wasmimport_Field(t0 uint64, idx0 uint32, result *cm.Result[BoxErrorShape, cm.Option[TupleField], BoxError])
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 field-by-path
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 field-by-path
 //go:noescape
 func wasmimport_FieldByPath(t0 uint64, path0 *uint8, path1 uint32, result *cm.Result[BoxErrorShape, cm.Option[TupleField], BoxError])
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 update
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 update
 //go:noescape
 func wasmimport_Update(t0 uint64, expr0 *uint8, expr1 uint32, result *cm.Result[BoxErrorShape, BoxTuple, BoxError])
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 upsert
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 upsert
 //go:noescape
 func wasmimport_Upsert(t0 uint64, expr0 *uint8, expr1 uint32, result *cm.Result[BoxErrorShape, BoxTuple, BoxError])
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 validate
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 validate
 //go:noescape
 func wasmimport_Validate(t0 uint64, format0 uint64, result *cm.Result[BoxError, struct{}, BoxError])
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 compare
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 compare
 //go:noescape
 func wasmimport_Compare(keyDef0 uint64, left0 uint64, right0 uint64) (result0 uint32)
 
-//go:wasmimport tarantool:tarantool/box-tuple@0.2.0 compare-with-key
+//go:wasmimport tarantool:tarantool/box-tuple@0.3.0 compare-with-key
 //go:noescape
 func wasmimport_CompareWithKey(tuple0 uint64, key0 *uint8, key1 uint32, keyDef0 uint64, result *cm.Result[BoxErrorShape, int32, BoxError])

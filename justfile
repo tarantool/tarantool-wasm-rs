@@ -68,7 +68,7 @@ js-sdk: patch-wkg-config
     rm -rf guests/js/wit/deps
     cd guests/js && {{ wkg_fetch }}
     mkdir -p guests/js/dist
-    wasm-tools component wit guests/js/wit/deps/tarantool-tarantool-0.2.0.wasm > guests/js/dist/released-tarantool.wit
+    wasm-tools component wit guests/js/wit/deps/tarantool-tarantool-0.3.0.wasm > guests/js/dist/released-tarantool.wit
     cd guests/js && npm pack --ignore-scripts --pack-destination dist
 
 go-sdk: patch-wkg-config
@@ -78,7 +78,7 @@ go-sdk: patch-wkg-config
     rm -rf wit/deps
     {{ wkg_fetch }}
     mkdir -p dist
-    wasm-tools component wit wit/deps/tarantool-tarantool-0.2.0.wasm > dist/released-tarantool.wit
+    wasm-tools component wit wit/deps/tarantool-tarantool-0.3.0.wasm > dist/released-tarantool.wit
     go build ./...
 
     task_stage=$(mktemp -d)

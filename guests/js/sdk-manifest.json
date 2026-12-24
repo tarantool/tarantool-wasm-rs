@@ -2,7 +2,7 @@
   "schema_version": 1,
   "sdk_version": "0.1.0",
   "api": {
-    "tarantool_wit": "tarantool:tarantool@0.2.0",
+    "tarantool_wit": "tarantool:tarantool@0.3.0",
     "lua_callback": "docs:adder/lua-callback@0.1.3",
     "zlib": "docs:adder/zlib@0.1.3",
     "wasi": "0.2.12"

@@ -6,8 +6,8 @@ import {
     begin,
     commit,
     rollback,
-} from 'tarantool:tarantool/transaction@0.2.0';
-import { write } from 'tarantool:tarantool/log@0.2.0';
+} from 'tarantool:tarantool/transaction@0.3.0';
+import { write } from 'tarantool:tarantool/log@0.3.0';
 
 function info(message) {
     write('info', message, undefined)

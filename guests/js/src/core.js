@@ -38,6 +38,23 @@ export class Tarantool {
     return new Sequence(this.bindings_, id);
   }
   /**
+   * @param {string} name
+   * @return {import('./index.js').Sequence|null}
+   */
+  sequenceByName(name) {
+    const seq = this.bindings_.call('sequence', 'sequenceByName', name);
+    return seq == null ? null : this.sequence(seq.id);
+  }
+  /**
+   * @param {string|number} nameOrId
+   */
+  sequenceForSpace(nameOrId) {
+    const binding = this.bindings_.call(
+        'sequence', 'sequenceForSpace', {id: this.space(nameOrId).id});
+    return binding == null ? null :
+                             {...binding, seq: this.sequence(binding.seq.id)};
+  }
+  /**
    * @param {import('./index.js').Value[]} value
    * @return {import('./index.js').Tuple}
    */

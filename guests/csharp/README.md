@@ -1,7 +1,7 @@
 # C# guest SDK for Tarantool-Wasm-Rs
 
 `Tarantool.Wasm` is a small synchronous guest library for
-`tarantool:tarantool@0.2.0`: spaces, indexes, CRUD, scans, owned tuples, host
+`tarantool:tarantool@0.3.0`: spaces, indexes, CRUD, scans, owned tuples, host
 errors and MessagePack with Tarantool extensions. It executes inside a Wasm
 component hosted by Tarantool-Wasm-Rs. Schema creation remains the Lua host's
 responsibility. This is not an IPROTO network client.
@@ -27,7 +27,7 @@ just csharp-sdk
 
 The local NuGet package is `guests/csharp/dist/Tarantool.Wasm.0.1.0.nupkg`.
 The recipe configures the Tarantool registry, fetches the released
-`tarantool:tarantool@0.2.0` dependency with the digest in `wkg.lock`, generates
+`tarantool:tarantool@0.3.0` dependency with the digest in `wkg.lock`, generates
 internal C# bindings and packs the library. Downloaded WIT and bindings are
 build outputs; the repository only maintains the SDK world and lock file.
 The package includes its component-type WIT and `wkg.lock`, so applications

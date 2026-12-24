@@ -8,8 +8,8 @@ import {
     upsert,
     delete as databaseDelete,
     truncate,
-} from 'tarantool:tarantool/database@0.2.0';
-import { toBytes, release } from 'tarantool:tarantool/box-tuple@0.2.0';
+} from 'tarantool:tarantool/database@0.3.0';
+import { toBytes, release } from 'tarantool:tarantool/box-tuple@0.3.0';
 
 function tupleToBytes(tuple) {
     try {

@@ -1,5 +1,5 @@
-import { tupleCount, memorySize, random, get, min, max, count } from 'tarantool:tarantool/index@0.2.0';
-import { toBytes, release } from 'tarantool:tarantool/box-tuple@0.2.0';
+import { tupleCount, memorySize, random, get, min, max, count } from 'tarantool:tarantool/index@0.3.0';
+import { toBytes, release } from 'tarantool:tarantool/box-tuple@0.3.0';
 
 function optionalTupleToBytes(tuple) {
     if (tuple === undefined || tuple === null) {

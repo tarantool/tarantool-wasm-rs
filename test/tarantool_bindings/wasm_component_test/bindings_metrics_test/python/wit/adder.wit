@@ -1,8 +1,8 @@
 package docs:adder@0.1.0;
 
 world adder {
-  import tarantool:tarantool/types@0.2.0;
-  import tarantool:tarantool/metrics@0.2.0;
+  import tarantool:tarantool/types@0.3.0;
+  import tarantool:tarantool/metrics@0.3.0;
 
   export wasi:cli/run@0.2.3;
 }

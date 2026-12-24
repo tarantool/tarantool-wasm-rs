@@ -8,7 +8,7 @@ Dependencies:
 - `msgpack==1.0.3`; the SDK uses its pure Python fallback.
 - componentize-py 0.26.0 (embedded CPython 3.15.2).
 - wasm-tools 1.261.0 for component stripping and validation.
-- `tarantool:tarantool@0.2.0`, `docs:adder/lua-callback@0.1.3` and optional
+- `tarantool:tarantool@0.3.0`, `docs:adder/lua-callback@0.1.3` and optional
   `docs:adder/ssl-bio@0.1.3`; the supplied WIT also includes WASI CLI 0.2.12.
 
 Installation and build instructions:

@@ -1,7 +1,7 @@
 package docs:adder@0.1.0;
 
 world adder {
-  import tarantool:tarantool/types@0.2.0;
+  import tarantool:tarantool/types@0.3.0;
   import wasi:cli/environment@0.2.3;
   import wasi:cli/exit@0.2.3;
   import wasi:io/error@0.2.3;
@@ -29,10 +29,10 @@ world adder {
   import wasi:random/random@0.2.3;
   import wasi:random/insecure@0.2.3;
   import wasi:random/insecure-seed@0.2.3;
-  import tarantool:tarantool/msgpack@0.2.0;
-  import tarantool:tarantool/key-def@0.2.0;
-  import tarantool:tarantool/box-tuple@0.2.0;
-  use tarantool:tarantool/types@0.2.0.{box-error, box-tuple, key-def, key-part, msgpack-value};
+  import tarantool:tarantool/msgpack@0.3.0;
+  import tarantool:tarantool/key-def@0.3.0;
+  import tarantool:tarantool/box-tuple@0.3.0;
+  use tarantool:tarantool/types@0.3.0.{box-error, box-tuple, key-def, key-part, msgpack-value};
 
   export t-tuple-new: func(data: msgpack-value) -> result<box-tuple, box-error>;
   export t-new: func(parts: list<key-part>) -> result<key-def, box-error>;

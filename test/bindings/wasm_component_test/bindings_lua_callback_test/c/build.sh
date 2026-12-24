@@ -10,7 +10,7 @@ trap 'rm -rf -- "$build_dir"' EXIT HUP INT TERM
 
 mkdir -p "$build_dir/wit/deps"
 cp "$script_dir/../python/wit/adder.wit" "$script_dir/command.wit" "$build_dir/wit/"
-cp "$repo_dir/wit/deps/tarantool-tarantool-0.2.0.wasm" \
+cp "$repo_dir/wit/deps/tarantool-tarantool-0.3.0.wasm" \
     "$repo_dir/wit/deps/wasi-cli-0.2.12.wasm" "$build_dir/wit/deps/"
 cp "$script_dir/component.c" "$build_dir/"
 

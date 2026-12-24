@@ -42,7 +42,7 @@ def __getattr__(name):
     if name not in __all__:
         raise AttributeError(name)
     if name not in _modules:
-        package = "docs.adder_v0_1" if name == "lua_callback" else "tarantool.tarantool_v0_2"
+        package = "docs.adder_v0_1" if name == "lua_callback" else "tarantool.tarantool_v0_3"
         path = f"wit.imports.{package}.{name}"
         try:
             _modules[name] = import_module(path)

@@ -8,20 +8,20 @@ import (
 	"go.bytecodealliance.org/cm"
 )
 
-// This file contains wasmimport and wasmexport declarations for "tarantool:tarantool@0.2.0".
+// This file contains wasmimport and wasmexport declarations for "tarantool:tarantool@0.3.0".
 
-//go:wasmimport tarantool:tarantool/tuple-format@0.2.0 default
+//go:wasmimport tarantool:tarantool/tuple-format@0.3.0 default
 //go:noescape
 func wasmimport_Default() (result0 uint64)
 
-//go:wasmimport tarantool:tarantool/tuple-format@0.2.0 new
+//go:wasmimport tarantool:tarantool/tuple-format@0.3.0 new
 //go:noescape
 func wasmimport_New(keyDefs0 *KeyDef, keyDefs1 uint32, result *cm.Result[BoxErrorShape, TupleFormat, BoxError])
 
-//go:wasmimport tarantool:tarantool/tuple-format@0.2.0 retain
+//go:wasmimport tarantool:tarantool/tuple-format@0.3.0 retain
 //go:noescape
 func wasmimport_Retain(tf0 uint64)
 
-//go:wasmimport tarantool:tarantool/tuple-format@0.2.0 release
+//go:wasmimport tarantool:tarantool/tuple-format@0.3.0 release
 //go:noescape
 func wasmimport_Release(tf0 uint64)

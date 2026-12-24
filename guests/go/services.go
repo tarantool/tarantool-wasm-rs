@@ -31,6 +31,49 @@ type Sequence struct {
 }
 
 func (c *Client) Sequence(id uint32) *Sequence { return &Sequence{c, id} }
+
+// SequenceByName returns nil if no sequence is visible under name.
+func (c *Client) SequenceByName(name string) (*Sequence, error) {
+	v, err := c.host.Call("sequence.SequenceByName", name)
+	if err != nil || v == nil {
+		return nil, err
+	}
+	seq, ok := v.(types.Sequence)
+	if !ok {
+		return nil, fmt.Errorf("twr: invalid sequence binding")
+	}
+	return c.Sequence(seq.ID), nil
+}
+
+type SequenceInfo = types.SequenceInfo
+
+func (s *Sequence) Info() (SequenceInfo, error) {
+	return call[SequenceInfo](s.c, "sequence.Info", types.Sequence{ID: s.ID})
+}
+
+type SequenceBinding struct {
+	Sequence *Sequence
+	FieldNo  uint32
+	Path     *string
+}
+
+// Sequence returns nil if the primary index has no visible sequence.
+func (s *Space) Sequence() (*SequenceBinding, error) {
+	sp, err := s.resolve()
+	if err != nil {
+		return nil, err
+	}
+	v, err := s.c.host.Call("sequence.SequenceForSpace", sp)
+	if err != nil || v == nil {
+		return nil, err
+	}
+	b, ok := v.(types.SequenceBinding)
+	if !ok {
+		return nil, fmt.Errorf("twr: invalid space sequence binding")
+	}
+	return &SequenceBinding{s.c.Sequence(b.Seq.ID), b.FieldNo, fromOption(b.Path)}, nil
+}
+
 func (s *Sequence) Next() (int64, error) {
 	return call[int64](s.c, "sequence.Next", types.Sequence{ID: s.ID})
 }

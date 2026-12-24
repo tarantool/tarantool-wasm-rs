@@ -175,6 +175,9 @@ const cases = {
   },
   sequences() {
     const seq = box.sequence(box.space('js_ids').get(1)[1]);
+    assert(seq.info().name === 'js_seq');
+    assert(box.sequenceByName('js_seq').id === seq.id);
+    assert(box.sequenceForSpace('js_ids') === null);
     seq.set(20);
     assert(seq.current === 20n && seq.next() === 21n);
     seq.reset();

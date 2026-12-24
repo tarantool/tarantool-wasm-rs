@@ -1,4 +1,4 @@
-"""Language types for tarantool:tarantool@0.2.0 (no generated bindings required)."""
+"""Language types for tarantool:tarantool@0.3.0 (no generated bindings required)."""
 
 from dataclasses import dataclass
 from enum import Enum, IntFlag

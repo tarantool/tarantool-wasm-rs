@@ -4,8 +4,8 @@
 
 package metrics
 
-// This file contains wasmimport and wasmexport declarations for "tarantool:tarantool@0.2.0".
+// This file contains wasmimport and wasmexport declarations for "tarantool:tarantool@0.3.0".
 
-//go:wasmimport tarantool:tarantool/metrics@0.2.0 uptime
+//go:wasmimport tarantool:tarantool/metrics@0.3.0 uptime
 //go:noescape
 func wasmimport_Uptime() (result0 float64)

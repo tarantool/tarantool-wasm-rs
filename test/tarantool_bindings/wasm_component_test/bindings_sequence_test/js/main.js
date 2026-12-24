@@ -1,4 +1,4 @@
-import { next, current, set, reset } from 'tarantool:tarantool/sequence@0.2.0';
+import { next, current, set, reset } from 'tarantool:tarantool/sequence@0.3.0';
 
 export function tNext(seq) {
     return next(seq)
