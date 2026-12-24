@@ -32,6 +32,16 @@ runs:
         rustflags: ${{ inputs.rustflags }}
         cache: false
 
+    # Use the same cache compression for Cargo and wkg in all Jammy jobs.
+    - name: Enable zstd for caches
+      if: job.container.id
+      shell: bash
+      run: |
+        if command -v apt-get >/dev/null && ! command -v zstd >/dev/null; then
+          apt-cache show zstd >/dev/null 2>&1 || apt-get update
+          apt-get install -y zstd
+        fi
+
     # A new image or package update can replace headers without changing Cargo.lock.
     - name: Identify native dependencies
       if: inputs.cache-key != ''
