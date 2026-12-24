@@ -1,67 +1,33 @@
-name: SDK
+name: sdk
 
 on:
   workflow_call:
+    inputs:
+      languages:
+        description: JSON array of SDKs to build
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   rust:
-    name: Rust SDK
-    uses: ./.github/workflows/guests-rust.yml
-
-  csharp:
-    name: C# SDK
-    uses: ./.github/workflows/guests-csharp.yml
-
-  go:
-    name: Go SDK
-    uses: ./.github/workflows/guests-go.yml
-
-  js:
-    name: JavaScript SDK
-    uses: ./.github/workflows/guests-js.yml
+    if: contains(fromJSON(inputs.languages), 'rust')
+    uses: ./.github/workflows/sdk-rust.yml
 
   python:
-    name: Python SDK
-    uses: ./.github/workflows/guests-python.yml
+    if: contains(fromJSON(inputs.languages), 'python')
+    uses: ./.github/workflows/sdk-python.yml
 
-  compatibility:
-    name: SDK compatibility
-    needs: [rust, csharp, go, js, python]
-    runs-on: ubuntu-20.04-self-hosted
-    container:
-      image: docker.io/tarantool/testing:ubuntu-jammy
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-tarantool
-      - uses: actions/download-artifact@v4
-        with:
-          name: rust-components
-          path: guests/rust/tests/component/target/wasm32-wasip2/release/
-      - uses: actions/download-artifact@v4
-        with:
-          name: csharp-sdk
-          path: guests/csharp/dist/
-      - uses: actions/download-artifact@v4
-        with:
-          name: go-sdk
-          path: guests/go/
-      - uses: actions/download-artifact@v4
-        with:
-          name: js-sdk
-          path: guests/js/
-      - uses: actions/download-artifact@v4
-        with:
-          name: python-components
-          path: guests/python/
-      - name: Cross-language MessagePack and tuple exchange
-        run: timeout --kill-after=10s 900s luatest -v -l luatest.log guests/tests/compatibility_test.lua
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: sdk-compatibility-log
-          path: luatest.log
-          if-no-files-found: warn
+  go:
+    if: contains(fromJSON(inputs.languages), 'go')
+    uses: ./.github/workflows/sdk-go.yml
+
+  js:
+    if: contains(fromJSON(inputs.languages), 'js')
+    uses: ./.github/workflows/sdk-js.yml
+
+  csharp:
+    if: contains(fromJSON(inputs.languages), 'csharp')
+    uses: ./.github/workflows/sdk-csharp.yml

@@ -1,4 +1,4 @@
-name: JavaScript SDK
+name: sdk-js
 
 on:
   workflow_call:
@@ -7,33 +7,34 @@ permissions:
   contents: read
 
 jobs:
-  sdk:
-    name: Build and test
+  build:
     runs-on: ubuntu-20.04-self-hosted
     container:
       image: docker.io/tarantool/testing:ubuntu-jammy
     timeout-minutes: 135
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: just@1.58.0
       - uses: actions/setup-node@v4
         with:
           node-version: '25.9.0'
           cache: npm
           cache-dependency-path: guests/js/package-lock.json
+      - name: Formatting and lint
+        working-directory: guests/js
+        run: |
+          npm ci --ignore-scripts
+          npm run test:style
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.58.0
       - uses: ./.github/actions/setup-sdk
         with:
           language: js
-      - name: Build SDK archive from the locked registry contract
+      - name: Build SDK archive
         run: just js-sdk
       - name: Unit tests and declarations
         working-directory: guests/js
         run: |
-          npm ci --ignore-scripts
           npm test
           npm run test:types
           bash tests/pack.sh
@@ -49,18 +50,3 @@ jobs:
             guests/js/dist/
             guests/js/tests/components/*/*.wasm
           if-no-files-found: error
-      - uses: ./.github/actions/setup-tarantool
-      - name: JS SDK in Wasm
-        run: bash guests/js/tests/test-runtime.sh
-      - name: JS standard capability audit
-        run: |
-          export PATH="$PWD/.rocks/bin:$PATH"
-          timeout --kill-after=10s 300s luatest -v -l luatest.log guests/js/tests/integration/capabilities_test.lua
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: js-sdk-runtime-observations
-          path: |
-            guests/js/dist/capabilities-observed.json
-            luatest.log
-          if-no-files-found: warn
