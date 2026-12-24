@@ -74,7 +74,7 @@ jobs:
             guests/go/dist/
             guests/go/tests/components/*/*.wasm
           if-no-files-found: error
-      - uses: ./.github/actions/sdk-runtime
+      - uses: ./.github/actions/setup-tarantool
       - name: Go SDK in Wasm
         run: |
           status=0
