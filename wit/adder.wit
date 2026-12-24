@@ -4,7 +4,7 @@ world adder {
   import zlib;
   import lua-callback;
 
-  include tarantool:tarantool/guest@0.2.0;
+  include tarantool:tarantool/guest@0.3.0;
 
   import wasi:cli/environment@0.2.12;
   import wasi:cli/exit@0.2.12;
