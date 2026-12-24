@@ -20,7 +20,8 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           rustflags: ''
-      - uses: ./.github/actions/wit-setup
+          cache-key: centos8-release
+      - uses: ./.github/actions/setup-wit
       - name: Build portable host
         run: |
           cargo build --locked --release --target x86_64-unknown-linux-gnu

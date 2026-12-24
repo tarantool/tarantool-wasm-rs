@@ -39,8 +39,9 @@ jobs:
         with:
           # RUSTFLAGS would override the macOS linker flags in .cargo/config.toml.
           rustflags: ''
+          cache-key: macos-arm64
 
-      - uses: ./.github/actions/wit-setup
+      - uses: ./.github/actions/setup-wit
 
       - name: Build and install (release)
         run: |

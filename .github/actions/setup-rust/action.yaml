@@ -14,6 +14,12 @@ inputs:
   rustflags:
     description: Rust flags; empty preserves Cargo configuration, including macOS linker flags.
     default: '-D warnings'
+  cache-key:
+    description: Cache name for this image, target and build profile. Empty disables caching.
+    default: ''
+  workspaces:
+    description: Cargo workspaces to cache, one per line.
+    default: '.'
 
 runs:
   using: composite
@@ -25,3 +31,31 @@ runs:
         target: ${{ inputs.target }}
         rustflags: ${{ inputs.rustflags }}
         cache: false
+
+    # A new image or package update can replace headers without changing Cargo.lock.
+    - name: Identify native dependencies
+      if: inputs.cache-key != ''
+      id: native
+      shell: bash
+      run: |
+        {
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            sw_vers -productVersion
+            brew list --versions openssl@3
+          else
+            cat /etc/os-release
+            if command -v dpkg-query >/dev/null; then
+              dpkg-query -W libc6 'libssl*'
+            else
+              rpm -q glibc openssl3-devel
+            fi
+          fi
+        } | git hash-object --stdin | sed 's/^/key=/' >> "$GITHUB_OUTPUT"
+
+    - uses: Swatinem/rust-cache@v2
+      if: inputs.cache-key != ''
+      with:
+        shared-key: ${{ inputs.cache-key }}-${{ steps.native.outputs.key }}
+        workspaces: ${{ inputs.workspaces }}
+        env-vars: OPENSSL
+        cache-bin: false

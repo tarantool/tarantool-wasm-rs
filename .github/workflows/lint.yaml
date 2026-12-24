@@ -22,7 +22,8 @@ jobs:
         with:
           components: clippy,rustfmt
           target: wasm32-wasip2
-      - uses: ./.github/actions/wit-setup
+          cache-key: jammy-lint
+      - uses: ./.github/actions/setup-wit
 
       - name: Setup SDK WIT
         run: cd guests/rust && wkg wit fetch --type wasm
