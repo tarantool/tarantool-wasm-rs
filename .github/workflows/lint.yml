@@ -1,0 +1,69 @@
+name: lint
+
+on:
+  workflow_call:
+    inputs:
+      checks:
+        description: JSON array of checks to run.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    if: contains(fromJSON(inputs.checks), 'rust')
+    runs-on: ubuntu-20.04-self-hosted
+    container:
+      image: docker.io/tarantool/testing:ubuntu-jammy
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-openssl
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: clippy,rustfmt
+          cache-key: jammy-lint
+      - uses: ./.github/actions/setup-wit
+
+      - name: Check main library
+        run: |
+          cargo fmt --package tarantool-wasm-rs -- --check
+          cargo clippy --locked --package tarantool-wasm-rs --all-targets --all-features -- -D warnings
+          cargo clippy --locked --package tarantool-wasm-rs --all-targets --no-default-features -- -D warnings
+
+      - name: Check Python SSL host
+        run: |
+          cargo fmt --package twr-python-ssl-host -- --check
+          cargo clippy --locked --package twr-python-ssl-host --all-targets --all-features -- -D warnings
+
+  actionlint:
+    if: contains(fromJSON(inputs.checks), 'actionlint')
+    runs-on: ubuntu-20.04-self-hosted
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker://rhysd/actionlint:1.7.12
+        with:
+          args: -config-file .github/actionlint.yaml
+
+  udeps:
+    if: contains(fromJSON(inputs.checks), 'udeps')
+    runs-on: ubuntu-20.04-self-hosted
+    container:
+      image: docker.io/tarantool/testing:ubuntu-jammy
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-openssl
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: nightly
+          cache-key: jammy-udeps
+      - uses: ./.github/actions/setup-wit
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-udeps@0.1.61
+      - name: Check unused dependencies
+        run: cargo +nightly udeps
