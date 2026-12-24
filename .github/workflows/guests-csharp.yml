@@ -76,6 +76,6 @@ jobs:
         with:
           name: csharp-sdk
           path: guests/csharp/dist/
-      - uses: ./.github/actions/sdk-runtime
+      - uses: ./.github/actions/setup-tarantool
       - name: C# SDK in Tarantool
         run: bash guests/csharp/tests/test-runtime.sh

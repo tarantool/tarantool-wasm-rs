@@ -25,7 +25,7 @@ jobs:
           - packpack/packpack:astra-1.7
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/sdk-runtime
+      - uses: ./.github/actions/setup-tarantool
       - name: Test
         run: timeout --kill-after=10s 1800s luatest -v -l luatest.log
       - uses: actions/upload-artifact@v4

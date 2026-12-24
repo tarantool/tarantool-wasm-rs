@@ -88,7 +88,7 @@ jobs:
             guests/js/dist/
             guests/js/tests/components/*/*.wasm
           if-no-files-found: error
-      - uses: ./.github/actions/sdk-runtime
+      - uses: ./.github/actions/setup-tarantool
       - name: JS SDK in Wasm
         run: bash guests/js/tests/test-runtime.sh
       - name: JS standard capability audit

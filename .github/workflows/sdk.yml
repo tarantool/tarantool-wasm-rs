@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/sdk-runtime
+      - uses: ./.github/actions/setup-tarantool
       - uses: actions/download-artifact@v4
         with:
           name: rust-components

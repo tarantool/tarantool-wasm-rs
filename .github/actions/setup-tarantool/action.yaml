@@ -1,10 +1,52 @@
-name: Setup Tarantool tests
-description: Install Tarantool 3, tt and luatest in a Linux job container.
+name: Setup Tarantool
+description: Install Tarantool 3, tt and luatest. Load the Linux host under test.
+
+inputs:
+  host:
+    description: Host artifact for this run.
+    default: sdk-host-linux-amd64
+  version:
+    description: Tarantool series, either 3 or 3.6 (Ubuntu Jammy only).
+    default: '3'
 
 runs:
   using: composite
   steps:
-    - name: Install Tarantool and test dependencies
+    - uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.host }}
+        path: .rocks/lib/tarantool/
+
+    # setup-tarantool caches static packages under the same key on all
+    # APT distributions. Restrict its cache to the Jammy image.
+    - name: Select installer and prepare Ubuntu
+      id: platform
+      shell: bash
+      env:
+        DEBIAN_FRONTEND: noninteractive
+        TARANTOOL_SERIES: ${{ inputs.version }}
+      run: |
+        source /etc/os-release
+        if [[ "$ID" == ubuntu && "$VERSION_ID" == 22.04 ]]; then
+          echo "jammy=true" >> "$GITHUB_OUTPUT"
+          packages=(sudo lsb-release ca-certificates rsync tzdata curl make cmake binutils)
+          if ! dpkg -s "${packages[@]}" >/dev/null 2>&1; then
+            apt-get update
+            apt-get install -y "${packages[@]}"
+          fi
+        elif [[ "$TARANTOOL_SERIES" != 3 ]]; then
+          echo "Selecting a Tarantool minor version requires Ubuntu Jammy" >&2
+          exit 1
+        fi
+
+    - uses: tarantool/setup-tarantool@v4
+      if: steps.platform.outputs.jammy == 'true'
+      with:
+        tarantool-version: ${{ inputs.version }}
+        tt-version: '2.13.0'
+
+    - name: Install Tarantool and tt on other distributions
+      if: steps.platform.outputs.jammy != 'true'
       shell: bash
       run: |
         # Series 3 provides static packages shared by all supported distributions.
@@ -36,22 +78,32 @@ runs:
           dnf --disablerepo=docker install -y tarantool tarantool-devel
         fi
 
-        tarantool --version
-        tarantool -e '
-          local major, minor = _TARANTOOL:match("^(%d+)%.(%d+)")
-          major, minor = tonumber(major), tonumber(minor)
-          assert(major > 3 or (major == 3 and minor >= 6), "Tarantool >= 3.6 required")
-        ' </dev/null
-
-    - name: Install tt and luatest
-      shell: bash
-      run: |
         curl --fail --location --retry 3 \
           https://github.com/tarantool/tt/releases/download/v2.13.0/tt-2.13.0-linux-amd64.tar.gz \
           -o "$RUNNER_TEMP/tt.tar.gz"
         tar --no-same-owner -xzf "$RUNNER_TEMP/tt.tar.gz" \
           -C /usr/local/bin tt
+        tarantool --version
         tt version
 
+    - name: Check Tarantool and install luatest
+      shell: bash
+      env:
+        TARANTOOL_SERIES: ${{ inputs.version }}
+      run: |
+        tarantool -e '
+          local major, minor = _TARANTOOL:match("^(%d+)%.(%d+)")
+          major, minor = tonumber(major), tonumber(minor)
+          assert(major > 3 or (major == 3 and minor >= 6), "Tarantool >= 3.6 required")
+          if os.getenv("TARANTOOL_SERIES") == "3.6" then
+            assert(major == 3 and minor == 6, "Expected Tarantool 3.6")
+          end
+        ' </dev/null
         tt rocks install luatest
         echo "$PWD/.rocks/bin" >> "$GITHUB_PATH"
+
+    - name: Load shared host
+      shell: bash
+      run: |
+        test -s .rocks/lib/tarantool/wasm.so
+        LUA_CPATH="$PWD/.rocks/lib/tarantool/?.so;;" tarantool -e "require('wasm')" </dev/null

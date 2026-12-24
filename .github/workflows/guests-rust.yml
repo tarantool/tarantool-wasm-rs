@@ -48,7 +48,7 @@ jobs:
           wasm-tools strip "$component" -o "$component.stripped"
           mv "$component.stripped" "$component"
           wasm-tools validate "$component"
-      - uses: ./.github/actions/sdk-runtime
+      - uses: ./.github/actions/setup-tarantool
       - name: Rust SDK in Tarantool
         run: bash guests/rust/tests/test-runtime.sh
       - uses: actions/upload-artifact@v4

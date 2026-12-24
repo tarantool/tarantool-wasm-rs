@@ -1,4 +1,4 @@
-name: Test Ubuntu
+name: debug
 
 on:
   workflow_call:
@@ -7,25 +7,16 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: debug (ubuntu-jammy)
+  debug:
     runs-on: ubuntu-20.04-self-hosted
     container:
       image: docker.io/tarantool/testing:ubuntu-jammy
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-openssl
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: jammy-debug
-      - uses: ./.github/actions/setup-wit
-      - name: Build debug host
-        run: |
-          cargo build --locked
-          mkdir -p .rocks/lib/tarantool
-          cp target/debug/libtarantool_wasm_rs.so .rocks/lib/tarantool/wasm.so
       - uses: ./.github/actions/setup-tarantool
+        with:
+          host: debug-host
       - name: Run all tests
         run: timeout --kill-after=10s 1800s luatest -v -l luatest.log
       - uses: actions/upload-artifact@v4
