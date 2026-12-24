@@ -23,7 +23,11 @@ jobs:
         with:
           rustflags: ''
           target: wasm32-wasip2
-      - uses: ./.github/actions/wit-setup
+          cache-key: jammy-sdk-rust
+          workspaces: |
+            guests/rust
+            guests/rust/tests/component
+      - uses: ./.github/actions/setup-wit
       - uses: taiki-e/install-action@v2
         with:
           tool: just@1.58.0,wasm-tools@1.261.0

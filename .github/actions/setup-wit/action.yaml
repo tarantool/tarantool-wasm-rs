@@ -1,0 +1,58 @@
+name: Setup WIT
+description: Install wkg, configure the Tarantool registry and optionally fetch root WIT dependencies.
+
+inputs:
+  fetch:
+    description: Initialize wasi-tls and fetch the root WIT dependencies.
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Identify wkg build
+      id: wkg
+      shell: bash
+      run: |
+        version=0.16.1
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          platform="macos-$(sw_vers -productVersion)"
+        else
+          source /etc/os-release
+          platform="$ID-$VERSION_ID"
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "key=wkg-$version-$platform-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
+        echo "$RUNNER_TEMP/wkg/bin" >> "$GITHUB_PATH"
+
+    - uses: actions/cache@v4
+      id: cache
+      with:
+        path: ${{ runner.temp }}/wkg/bin/wkg
+        key: ${{ steps.wkg.outputs.key }}
+
+    - name: Install wkg
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: cargo install wkg --version ${{ steps.wkg.outputs.version }} --locked --root "$RUNNER_TEMP/wkg"
+
+    - name: Configure Tarantool WIT registry
+      shell: bash
+      run: |
+        wkg --version
+        ./scripts/add_tarantool_registry.sh
+
+    - name: Cache WIT packages
+      if: inputs.fetch == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cache/wasm-pkg
+          ~/Library/Caches/wasm-pkg
+        key: ${{ runner.os }}-wit-packages-${{ hashFiles('wkg.lock') }}
+
+    - name: Fetch WIT dependencies
+      if: inputs.fetch == 'true'
+      shell: bash
+      run: |
+        git submodule update --init --recursive --jobs 8 third-party/wasi-tls
+        wkg wit fetch --type wasm

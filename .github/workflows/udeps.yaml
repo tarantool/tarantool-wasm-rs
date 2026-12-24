@@ -18,7 +18,8 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: nightly
-      - uses: ./.github/actions/wit-setup
+          cache-key: jammy-udeps
+      - uses: ./.github/actions/setup-wit
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-udeps@0.1.61
