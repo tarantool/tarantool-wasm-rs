@@ -83,14 +83,14 @@ go-sdk: patch-wkg-config
 
     task_stage=$(mktemp -d)
     trap 'rm -rf "$task_stage"' EXIT
-    task_module="$task_stage/twr-go-sdk-0.1.0"
+    task_module="$task_stage/twr-go-sdk-0.2.0"
     mkdir -p "$task_module/wit"
 
     cp ./*.go go.mod go.sum README.md sdk-manifest.json wkg.toml wkg.lock ../../LICENSE "$task_module/"
     cp -R bindings codec luacallback network raw "$task_module/"
     cp wit/*.wit "$task_module/wit/"
     cp -R wit/runtime "$task_module/wit/"
-    COPYFILE_DISABLE=1 tar --no-xattrs --exclude='*_test.go' -czf dist/twr-go-sdk-0.1.0.tar.gz -C "$task_stage" twr-go-sdk-0.1.0
+    COPYFILE_DISABLE=1 tar --no-xattrs --exclude='*_test.go' -czf dist/twr-go-sdk-0.2.0.tar.gz -C "$task_stage" twr-go-sdk-0.2.0
 
 # Build test components for an already packaged SDK.
 sdk-components language:

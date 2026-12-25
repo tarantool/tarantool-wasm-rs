@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "sdk_version": "0.1.0",
+  "sdk_version": "0.2.0",
   "api": {
     "tarantool_wit": "tarantool:tarantool@0.3.0",
     "lua_callback": "docs:adder/lua-callback@0.1.3"
@@ -16,7 +16,7 @@
       "provider": "sdk",
       "wit": "docs:adder/ssl-bio@0.1.3",
       "host_crate": "twr-python-ssl-host",
-      "host_version": "0.1.0",
+      "host_version": "0.2.0",
       "runtime_feature": "python-ssl-compat"
     },
     "asyncio_dns": {

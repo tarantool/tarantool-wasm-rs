@@ -20,7 +20,7 @@ just go-sdk
 
 This configures the registry, fetches dependencies with the versions and digests
 in `wkg.lock`, builds the Go library and creates
-`guests/go/dist/twr-go-sdk-0.1.0.tar.gz`. The database WIT comes from the released
+`guests/go/dist/twr-go-sdk-0.2.0.tar.gz`. The database WIT comes from the released
 `tarantool:tarantool@0.3.0` package; downloaded dependencies remain build outputs.
 The archive includes the SDK worlds, lock and raw bindings, so installing it
 does not require WIT tools or the source checkout. Building the SDK archive
@@ -30,8 +30,8 @@ Use this archive or the one from Go SDK CI.
 Extract it beside your project and add:
 
 ```sh
-go mod edit -require=github.com/tarantool/tarantool-wasm-rs/guests/go@v0.1.0
-go mod edit -replace=github.com/tarantool/tarantool-wasm-rs/guests/go=../twr-go-sdk-0.1.0
+go mod edit -require=github.com/tarantool/tarantool-wasm-rs/guests/go@v0.2.0
+go mod edit -replace=github.com/tarantool/tarantool-wasm-rs/guests/go=../twr-go-sdk-0.2.0
 go mod tidy
 ```
 
@@ -193,7 +193,7 @@ sentinels also work with `errors.Is`. Diagnostics use `LastError`, `SetError`,
 ## Lua callbacks and raw API
 
 Add `docs:adder/lua-callback@0.1.3` to that application's world. In `wkg.toml`,
-set `[overrides]` with `"docs:adder" = { path = "../twr-go-sdk-0.1.0/wit/runtime" }`.
+set `[overrides]` with `"docs:adder" = { path = "../twr-go-sdk-0.2.0/wit/runtime" }`.
 `wkg fetch` installs it into one dependency directory.
 This single `docs:adder@0.1.3` package contains both callback and zlib interfaces;
 versions and ABI match the runtime. Import only what your component uses.

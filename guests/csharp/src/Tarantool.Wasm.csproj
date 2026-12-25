@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageId>Tarantool.Wasm</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Authors>tarantool-wasm-rs contributors</Authors>
     <Description>Synchronous C# guest API for Tarantool WebAssembly components.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>

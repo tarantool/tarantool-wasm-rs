@@ -14,7 +14,7 @@ just rust-sdk
 
 This configures the Tarantool registry, replaces downloaded WIT dependencies,
 builds the library and creates a verified package at
-`guests/rust/target/package/tarantool-wasm-0.1.0.crate`.
+`guests/rust/target/package/tarantool-wasm-0.2.0.crate`.
 
 To build the host and SDK together, with the host's build dependencies installed
 (see the [project README](../../README.md)), use:

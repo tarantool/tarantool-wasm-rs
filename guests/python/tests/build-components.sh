@@ -9,7 +9,7 @@ trap 'rm -rf "$stage"' EXIT
 bash "$sdk_root/../../scripts/add_tarantool_registry.sh"
 "$python" -m pip install --disable-pip-version-check --target "$stage/site-packages" \
     -c "$sdk_root/interpreter/requirements-build.txt" componentize-py \
-    "$sdk_root/dist/twr_python_sdk-0.1.0-py3-none-any.whl"
+    "$sdk_root/dist/twr_python_sdk-0.2.0-py3-none-any.whl"
 PYTHON="$python" sh "$sdk_root/interpreter/build.sh"
 
 for fixture in stdlib_smoke tarantool https_smoke ssl_conformance; do

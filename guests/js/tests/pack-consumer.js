@@ -10,7 +10,7 @@ if (unpack(pack(new Decimal('1.20'))).toString() !== '1.20') {
   throw new Error('codec mismatch');
 }
 if (typeof raw.database.insert !== 'function' ||
-    manifest.sdk_version !== '0.1.0') {
+    manifest.sdk_version !== '0.2.0') {
   throw new Error('package mismatch');
 }
 const root = new URL('./', manifestUrl);

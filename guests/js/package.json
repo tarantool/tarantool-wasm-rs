@@ -1,6 +1,6 @@
 {
   "name": "twr-js-sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "JavaScript guest API for Tarantool-Wasm-Rs",
   "type": "module",
   "license": "BSD-2-Clause",

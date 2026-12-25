@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "sdk_version": "0.1.0",
+  "sdk_version": "0.2.0",
   "package": "Tarantool.Wasm",
   "api": {
     "tarantool_wit": "tarantool:tarantool@0.3.0"

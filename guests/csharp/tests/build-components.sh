@@ -41,7 +41,7 @@ shutil.copy2(sys.argv[2], root / 'src/Implementation.cs')
 
 project = root / 'Component.csproj'
 project.write_text(project.read_text().replace('<!-- tarawasm invokes',
-    '<PackageReference Include="Tarantool.Wasm" Version="[0.1.0]" />\n    <!-- tarawasm invokes'))
+    '<PackageReference Include="Tarantool.Wasm" Version="[0.2.0]" />\n    <!-- tarawasm invokes'))
 
 config = root / 'nuget.config'
 config.write_text(config.read_text().replace('<clear />',
