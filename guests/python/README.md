@@ -33,7 +33,7 @@ just python-sdk
 ```
 
 The recipe fetches `tarantool:tarantool@0.3.0` from the registry using
-`wkg.lock` and creates `guests/python/dist/twr_python_sdk-0.1.0-py3-none-any.whl`.
+`wkg.lock` and creates `guests/python/dist/twr_python_sdk-0.2.0-py3-none-any.whl`.
 It builds only the SDK. Packaging dependencies and wheel timestamps are pinned.
 The wheel includes the small SDK world, registry configuration and lock under
 `twr_python_sdk/wit/sdk/`; full database WIT is fetched rather than vendored.
@@ -53,7 +53,7 @@ pinned Docker toolchain from this repository:
 tarawasm() {
   docker run --rm --platform linux/amd64 -v "$PWD:/work" -w /work mandeser0/tarawasm:latest "$@"
 }
-tarawasm pip install ./twr_python_sdk-0.1.0-py3-none-any.whl
+tarawasm pip install ./twr_python_sdk-0.2.0-py3-none-any.whl
 mkdir -p wit/deps/twr-runtime
 cp .tarawasm/site-packages/twr_python_sdk/wit/ssl-bio.wit wit/deps/twr-runtime/
 ```
@@ -102,7 +102,7 @@ to componentize-py's Python search paths. Use the same WIT import and `main.py`
 initialization shown above:
 
 ```sh
-python3 -m pip install componentize-py==0.26.0 ./twr_python_sdk-0.1.0-py3-none-any.whl
+python3 -m pip install componentize-py==0.26.0 ./twr_python_sdk-0.2.0-py3-none-any.whl
 sdk_site=$(python3 -c 'from pathlib import Path; import twr_python_sdk; print(Path(twr_python_sdk.__file__).resolve().parent.parent)')
 mkdir -p wit/deps/twr-runtime
 cp "$sdk_site/twr_python_sdk/wit/ssl-bio.wit" wit/deps/twr-runtime/

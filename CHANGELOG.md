@@ -1,0 +1,34 @@
+# Changelog
+
+## 0.2.0
+
+### Compatibility
+
+The runtime and SDKs now use `tarantool:tarantool@0.3.0`. Components that
+import version 0.2.0 of these interfaces no longer load.
+
+The Python SDK now uses componentize-py 0.26.0 with CPython 3.15.2.
+The toolchain maps socket errors correctly, so the SDK no longer exports
+`twr_python_sdk.patch_socket_errors`.
+
+Building the native runtime requires Rust 1.97 or later.
+
+### New features
+
+Guests can look up sequences by name, read their metadata, and find the
+sequence attached to a space's primary index.
+
+JavaScript components can open TCP connections via `node:net` and WASI
+sockets, subject to the host's network permissions.
+
+### Fixes
+
+Concurrent `wasm.bind` calls now return results to the correct caller.
+Lua callbacks can yield concurrently. Calls that reenter an active
+instance in the same call chain now fail instead of deadlocking.
+
+Fixed spurious DNS timeouts after component calls. If a fiber is cancelled
+during `wasm.join`, another fiber can retry the call.
+
+Pipe operations now respect timeouts while waiting for a stream.
+Buffered stdout and stderr remain readable after `join` until `close`.

@@ -9,12 +9,12 @@ trap 'rm -rf "$task_stage"' EXIT
 # Installation has no source checkout or application internal dependency.
 for task_name in first.example/app second.example/different; do
  task_project=$(mktemp -d "$task_stage/consumer.XXXXXX")
- tar -xzf "$task_sdk_root/dist/twr-go-sdk-0.1.0.tar.gz" -C "$task_project"
+ tar -xzf "$task_sdk_root/dist/twr-go-sdk-0.2.0.tar.gz" -C "$task_project"
  (
   cd "$task_project"
   go mod init "$task_name"
-  go mod edit -require=github.com/tarantool/tarantool-wasm-rs/guests/go@v0.1.0 \
-   -replace=github.com/tarantool/tarantool-wasm-rs/guests/go=./twr-go-sdk-0.1.0
+  go mod edit -require=github.com/tarantool/tarantool-wasm-rs/guests/go@v0.2.0 \
+   -replace=github.com/tarantool/tarantool-wasm-rs/guests/go=./twr-go-sdk-0.2.0
   cat > main.go <<'GO'
 package main
 import (

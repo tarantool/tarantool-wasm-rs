@@ -1,4 +1,4 @@
-package twr:python-sdk@0.1.0;
+package twr:python-sdk@0.2.0;
 
 world bindings {
     include tarantool:tarantool/guest@0.3.0;

@@ -22,7 +22,7 @@ just js-sdk
 ```
 
 The recipe configures the registry, fetches `tarantool:tarantool@0.3.0` with
-the digest in `wkg.lock` and creates `guests/js/dist/twr-js-sdk-0.1.0.tgz`.
+the digest in `wkg.lock` and creates `guests/js/dist/twr-js-sdk-0.2.0.tgz`.
 Downloaded WIT is a build output. The package contains the SDK worlds, registry
 configuration and lock; it does not embed the full database contract.
 The SDK ships JavaScript sources and TypeScript declarations, so packaging
@@ -33,7 +33,7 @@ In your component project, install the archive and save it as a dependency:
 ```sh
 npm init -y
 npm pkg set type=module
-npm install /path/to/twr-js-sdk-0.1.0.tgz
+npm install /path/to/twr-js-sdk-0.2.0.tgz
 ```
 
 Spaces and indexes accept names or numeric IDs. Names are resolved on every
@@ -83,7 +83,7 @@ export const api = {
 Fetch `tarantool:tarantool@0.3.0` from the released tarantool-wit registry. In this
 repository, `scripts/add_tarantool_registry.sh` configures the registry for `wkg`;
 use the same registry configuration in your build environment. Applications can
-also include the packaged `twr:js-sdk/guest@0.1.0` world after copying
+also include the packaged `twr:js-sdk/guest@0.2.0` world after copying
 `node_modules/twr-js-sdk/wit/guest.wit` into their WIT dependencies. Neither approach
 requires the host's root `world adder` or its exports.
 

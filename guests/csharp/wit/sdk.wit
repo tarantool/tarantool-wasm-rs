@@ -1,4 +1,4 @@
-package twr:csharp-sdk@0.1.0;
+package twr:csharp-sdk@0.2.0;
 
 world tarantool-sdk {
   import tarantool:tarantool/types@0.3.0;

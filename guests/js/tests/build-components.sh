@@ -11,7 +11,7 @@ for task_fixture in base extras; do
         cp "$task_sdk_root/wit/runtime/host.wit" "$task_dir/wit/deps/adder/host.wit"
     fi
     cd "$task_dir"
-    npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save "$task_sdk_root/dist/twr-js-sdk-0.1.0.tgz"
+    npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save "$task_sdk_root/dist/twr-js-sdk-0.2.0.tgz"
     node --input-type=module -e '
         const resolved = import.meta.resolve("twr-js-sdk");
         const root = new URL("./node_modules/twr-js-sdk/", import.meta.url);

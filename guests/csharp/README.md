@@ -25,7 +25,7 @@ export TWR_CSHARP_IMAGE=tarawasm:csharp-sdk
 just csharp-sdk
 ```
 
-The local NuGet package is `guests/csharp/dist/Tarantool.Wasm.0.1.0.nupkg`.
+The local NuGet package is `guests/csharp/dist/Tarantool.Wasm.0.2.0.nupkg`.
 The recipe configures the Tarantool registry, fetches the released
 `tarantool:tarantool@0.3.0` dependency with the digest in `wkg.lock`, generates
 internal C# bindings and packs the library. Downloaded WIT and bindings are
@@ -52,7 +52,7 @@ tarawasm init --lang csharp --wit wit --world app .
 Add this reference to the generated `.csproj`:
 
 ```xml
-<PackageReference Include="Tarantool.Wasm" Version="[0.1.0]" />
+<PackageReference Include="Tarantool.Wasm" Version="[0.2.0]" />
 ```
 
 Add the package directory as a source in the project's `nuget.config`, keeping

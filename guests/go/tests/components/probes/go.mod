@@ -2,7 +2,7 @@ module example/go-probes
 
 go 1.27.0
 
-require github.com/tarantool/tarantool-wasm-rs/guests/go v0.1.0
+require github.com/tarantool/tarantool-wasm-rs/guests/go v0.2.0
 
 require (
 	github.com/coreos/go-semver v0.3.1 // indirect

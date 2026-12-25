@@ -7,8 +7,8 @@ task_stage=$(mktemp -d)
 task_stage=$(cd "$task_stage" && pwd -P)
 trap 'rm -rf "$task_stage"' EXIT
 mkdir -p "$task_sdk_root/dist"
-tar -xzf "$task_sdk_root/dist/twr-go-sdk-0.1.0.tar.gz" -C "$task_stage"
-task_installed="$task_stage/twr-go-sdk-0.1.0"
+tar -xzf "$task_sdk_root/dist/twr-go-sdk-0.2.0.tar.gz" -C "$task_stage"
+task_installed="$task_stage/twr-go-sdk-0.2.0"
 bash "$task_repo_root/scripts/add_tarantool_registry.sh"
 for task_fixture in base extras probes; do
  task_template="$task_sdk_root/tests/components/$task_fixture"

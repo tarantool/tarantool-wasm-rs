@@ -8,7 +8,7 @@ build_dir=$(mktemp -d "${TMPDIR:-/tmp}/twr-python-interpreter.XXXXXX")
 trap 'rm -rf -- "$build_dir"' EXIT HUP INT TERM
 
 "$python" -m pip install --disable-pip-version-check --target "$build_dir/site-packages" \
-    "$sdk_dir/dist/twr_python_sdk-0.1.0-py3-none-any.whl" -r "$script_dir/requirements-build.txt"
+    "$sdk_dir/dist/twr_python_sdk-0.2.0-py3-none-any.whl" -r "$script_dir/requirements-build.txt"
 mkdir "$build_dir/wit"
 cp "$script_dir"/wit/*.wit "$build_dir/wit/"
 cp "$script_dir/wkg.lock" "$build_dir/"

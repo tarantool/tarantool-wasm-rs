@@ -46,7 +46,7 @@ jobs:
       - name: Check packaged SDK offline
         run: |
           cargo check --locked --offline \
-            --manifest-path guests/rust/target/package/tarantool-wasm-0.1.0/Cargo.toml \
+            --manifest-path guests/rust/target/package/tarantool-wasm-0.2.0/Cargo.toml \
             --target wasm32-wasip2
       - name: Build test components
         run: just sdk-components rust
