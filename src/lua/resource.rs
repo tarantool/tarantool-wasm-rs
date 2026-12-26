@@ -6,7 +6,8 @@ use std::sync::{
 use mlua::prelude::*;
 use rmpv::Value as RmpvValue;
 
-use super::api::{start_instance_call, wrap_instance_call, LuaInstanceCallHandle};
+use super::calls::wrap_instance_call;
+use super::session::{start_instance_call, LuaInstanceCallHandle};
 use crate::runtime::{
     convert::{from_rmpv, to_rmpv},
     tarantool_wasm::{
