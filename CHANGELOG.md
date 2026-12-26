@@ -64,6 +64,8 @@ parallel.
 Repeated loads reuse the cache comparison buffer. `wasm.bind` skips
 formatting export signatures.
 
+`wasm.drop` uses less memory when closing sessions.
+
 ## 0.2.0
 
 ### Compatibility
