@@ -25,6 +25,18 @@ g.after_all(function(cg)
     wasm.drop(cg.module)
 end)
 
+g.test_resource_aliases_keep_original_exports = function(cg)
+    local counters = cg.counters
+    t.assert_equals(counters.counter.new, counters['[constructor]counter'])
+    t.assert_equals(counters.counter.sum, counters['[static]counter.sum'])
+    t.assert_equals(counters.counter.get, nil)
+    local left = counters['[constructor]counter'](3)
+    local right = counters.counter.new(4)
+    t.assert_equals(counters['[static]counter.sum'](left, right), 7)
+    t.assert(left:drop())
+    t.assert(right:drop())
+end
+
 g.test_constructor_and_methods = function(cg)
     local counter = cg.counters.counter.new(10)
 
@@ -125,6 +137,27 @@ def double_latest():
     t.assert(wasm.drop(second_module))
 end
 
+g.test_interpreter_export_recovery_keeps_resource_ids_distinct = function()
+    local module = wasm.load(resource_component_path(), {
+        interpreter = true, inherit_stderr = false,
+    })
+    local counters = wasm.bind(module)['test:resources/counters@0.1.0']
+    local previous = counters.counter.new(11)
+    local consumed = counters.counter.new(42)
+    local consume = counters['consume-with-delta']
+    t.assert_error_msg_contains('expected u32', consume, consumed, 'invalid')
+    t.assert_equals(counters.peek(consumed), 42)
+
+    -- The guest traps while returning a value larger than u32.
+    t.assert_error_msg_contains('error while executing at wasm', consume, consumed, 4294967295)
+    t.assert_not(consumed:is_alive())
+    local current = counters.counter.new(17)
+    -- A stale handle must never alias a resource in the replacement instance.
+    t.assert_error_msg_contains('no longer available', counters.peek, previous)
+    t.assert_equals(counters.consume(current), 17)
+    t.assert(wasm.drop(module))
+end
+
 g.test_explicit_session_api = function(cg)
     local session = wasm.open_session(cg.module)
     local selector = 'test:resources/counters@0.1.0::'
@@ -188,6 +221,79 @@ g.test_explicit_session_api = function(cg)
 
     t.assert(first:drop())
     t.assert(second:drop())
+    t.assert(wasm.close_session(session))
+end
+
+g.test_integer_overflow_restores_owned_argument = function(cg)
+    local session = wasm.open_session(cg.module)
+    local selector = 'test:resources/counters@0.1.0::'
+    local counter = wasm.session_call(session, selector .. '[constructor]counter', 42)
+    t.assert_error_msg_contains('out of range for u32', wasm.session_call,
+        session, selector .. 'consume-with-delta', counter, 4294967296)
+    t.assert(counter:is_alive())
+    t.assert_equals(wasm.session_call(session, selector .. 'consume', counter), 42)
+    t.assert_not(counter:is_alive())
+    t.assert(wasm.close_session(session))
+end
+
+g.test_failed_batch_only_consumes_transferred_resources = function(cg)
+    local session = wasm.open_session(cg.module)
+    local selector = 'test:resources/counters@0.1.0::'
+    local function counter(value)
+        return wasm.session_call(session, selector .. '[constructor]counter', value)
+    end
+    local consumed, borrowed, restored, skipped = counter(11), counter(12), counter(13), counter(14)
+    local ok, err = pcall(wasm.session_batch, session, {
+        {selector .. 'consume', consumed},
+        {selector .. 'peek', borrowed},
+        {selector .. 'consume-with-delta', restored, 'invalid'},
+        {selector .. 'consume', skipped},
+    })
+    t.assert_not(ok)
+    t.assert_str_contains(tostring(err), 'expected u32')
+    t.assert_not(consumed:is_alive())
+    t.assert(borrowed:is_alive())
+    t.assert(restored:is_alive())
+    t.assert(skipped:is_alive())
+    t.assert_equals(wasm.session_batch(session, {
+        {selector .. 'consume', borrowed},
+        {selector .. 'consume', restored},
+        {selector .. 'consume', skipped},
+    }), {12, 13, 14})
+    t.assert_not(borrowed:is_alive())
+    t.assert_not(restored:is_alive())
+    t.assert_not(skipped:is_alive())
+    t.assert(wasm.close_session(session))
+end
+
+g.test_session_call_trap_after_ownership_transfer = function(cg)
+    local session = wasm.open_session(cg.module, {inherit_stderr = false})
+    local selector = 'test:resources/counters@0.1.0::'
+    local counter = wasm.session_call(session, selector .. '[constructor]counter', 42)
+    -- The guest consumes the counter before its result overflows u32.
+    local ok, err = pcall(wasm.session_call, session,
+        selector .. 'consume-with-delta', counter, 4294967295)
+    t.assert_not(ok)
+    t.assert_str_contains(tostring(err), 'error while executing at wasm')
+    t.assert_not(counter:is_alive())
+
+    ok, err = pcall(wasm.session_call, session, selector .. 'peek', counter)
+    t.assert_not(ok)
+    t.assert_str_contains(tostring(err), 'WIT resource has been dropped')
+    t.assert(wasm.close_session(session))
+end
+
+g.test_batch_trap_after_ownership_transfer = function(cg)
+    local session = wasm.open_session(cg.module, {inherit_stderr = false})
+    local selector = 'test:resources/counters@0.1.0::'
+    local counter = wasm.session_call(session, selector .. '[constructor]counter', 42)
+    -- The guest consumes the counter before its result overflows u32.
+    local ok, err = pcall(wasm.session_batch, session, {
+        {selector .. 'consume-with-delta', counter, 4294967295},
+    })
+    t.assert_not(ok)
+    t.assert_str_contains(tostring(err), 'error while executing at wasm')
+    t.assert_not(counter:is_alive())
     t.assert(wasm.close_session(session))
 end
 

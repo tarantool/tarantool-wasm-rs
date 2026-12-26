@@ -102,6 +102,32 @@ g.test_snapshot_shape_and_execution_counters = function(cg)
     t.assert_ge(after.current.modules, before.current.modules + 2)
 end
 
+g.test_call_stages_and_error_kinds = function(cg)
+    local module = wasm.load(cg.path, {max_instructions = 1000000})
+    table.insert(cg.modules, module)
+    local session = wasm.open_session(module)
+    table.insert(cg.sessions, session)
+    for _, case in ipairs({
+        {wasm.call, module, 'arguments'},
+        {wasm.session_call, session, 'resource_arguments'},
+    }) do
+        local call, target, kind = unpack(case)
+        local before = wasm.stats()
+        t.assert_error_msg_contains('not found', call, target, 'missing')
+        t.assert_error_msg_contains('argument count mismatch', call, target, 't-u8')
+        t.assert_error_msg_contains('expected u8', call, target, 't-u8', 'bad')
+        t.assert_equals(call(target, 't-u8', 42), 42)
+        local after = wasm.stats()
+        t.assert_equals(after.conversion_errors.by_kind[kind],
+            (before.conversion_errors.by_kind[kind] or 0) + 1)
+        t.assert_equals(after.argument_lowering.count, before.argument_lowering.count + 2)
+        t.assert_equals(after.guest_execution.count, before.guest_execution.count + 1)
+        t.assert_equals(after.fuel.executions, before.fuel.executions + 1)
+        t.assert_equals(after.result_lifting.count, before.result_lifting.count + 1)
+        t.assert_equals(after.traps.total, before.traps.total)
+    end
+end
+
 g.test_sessions_and_conversion_errors = function(cg)
     local module = wasm.load(cg.path)
     table.insert(cg.modules, module)

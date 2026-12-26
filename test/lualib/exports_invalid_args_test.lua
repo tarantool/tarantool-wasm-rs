@@ -104,6 +104,22 @@ g.test_u64_invalid_arg = function(cg)
     t.assert_str_contains(tostring(err), "expected u64")
 end
 
+g.test_integer_overflow = function(cg)
+    local session = wasm.open_session(cg.m)
+    for _, case in ipairs({
+        {"s8", -129}, {"s8", 128}, {"u8", 256},
+        {"s16", 32768}, {"u16", 65536},
+        {"s32", 2147483648}, {"u32", 4294967296},
+    }) do
+        local name, value = "t-" .. case[1], case[2]
+        local message = "out of range for " .. case[1]
+        t.assert_error_msg_contains(message, wasm.call, cg.m, name, value)
+        t.assert_error_msg_contains(message, wasm.session_call, session, name, value)
+    end
+    t.assert_equals(wasm.session_call(session, "t-u8", 255), 255)
+    t.assert(wasm.close_session(session))
+end
+
 -- floats
 g.test_f32_invalid_arg = function(cg)
     local ok, err = pcall(function()
@@ -178,6 +194,17 @@ g.test_record_missing_field = function(cg)
         tostring(err),
         "missing field `y` in record"
     )
+end
+
+g.test_unit_variant_payload = function(cg)
+    local session = wasm.open_session(cg.m)
+    local message = "unexpected payload for unit variant `none`"
+    for _, value in ipairs({42, false}) do
+        t.assert_error_msg_contains(message, wasm.call, cg.m, "t-variant", {none = value})
+        t.assert_error_msg_contains(message, wasm.session_call, session, "t-variant", {none = value})
+    end
+    t.assert_equals(wasm.session_call(session, "t-variant", {none = true}), {})
+    t.assert(wasm.close_session(session))
 end
 
 -- variant: not a map

@@ -2,7 +2,18 @@
 
 ## Unreleased
 
+### Compatibility
+
+Calls reject integers outside the declared WIT range. Session calls now
+reject unexpected payloads for unit variants. Pass `{none = true}` for a
+case named `none`.
+
 ### Fixes
+
+On argument errors, `wasm.session_batch` consumes only resources already
+transferred to the guest.
+
+Interpreter recovery invalidates old resource handles.
 
 Writes to guest stdin now report a closed pipe after the guest exits.
 

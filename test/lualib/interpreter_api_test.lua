@@ -103,6 +103,39 @@ def fail():
     t.assert_equals(wasm.interpreter_call(m, 'next_value'), 2)
 end
 
+g.test_exec_error_preserves_state = function(cg)
+    local m = load_interpreter(cg)
+    t.assert(wasm.interpreter_exec(m, 'def answer(): return 42'))
+    t.assert_error_msg_contains('expected failure', wasm.interpreter_exec, m,
+        'raise RuntimeError("expected failure")')
+    t.assert_equals(wasm.interpreter_call(m, 'answer'), 42)
+end
+
+g.test_missing_interpreter_exports_preserve_state = function(cg)
+    local path = fio.pathjoin(utils.get_test_dir(), 'lualib', 'wasm_component_test',
+        'session_test', 'adder.wasm')
+    local m = wasm.load(path, {interpreter = true})
+    table.insert(cg.modules, m)
+    local next_value = wasm.bind(m)['t-func']
+    t.assert_equals(next_value(), 1)
+    t.assert_error_msg_contains('function `exec` not found', wasm.interpreter_exec, m, '')
+    t.assert_equals(next_value(), 2)
+    t.assert_error_msg_contains('function `call` not found', wasm.interpreter_call, m, 'missing')
+    t.assert_equals(next_value(), 3)
+end
+
+g.test_exec_recovers_after_wasi_exit = function(cg)
+    local m = wasm.load(wasm_path, {interpreter = true, inherit_stderr = false})
+    table.insert(cg.modules, m)
+    -- WASI proc_exit interrupts the guest with a host error.
+    local before = wasm.stats().traps.by_kind.host or 0
+    local ok = pcall(wasm.interpreter_exec, m, 'raise SystemExit(0)')
+    t.assert_not(ok)
+    t.assert_equals(wasm.stats().traps.by_kind.host, before + 1)
+    t.assert(wasm.interpreter_exec(m, 'def answer(): return 42'))
+    t.assert_equals(wasm.interpreter_call(m, 'answer'), 42)
+end
+
 g.test_dynamic_exec_recovers_after_error_and_trap = function(cg)
     local m = wasm.load(wasm_path, {
         interpreter = true,
