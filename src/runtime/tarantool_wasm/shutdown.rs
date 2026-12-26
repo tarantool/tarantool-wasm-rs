@@ -6,7 +6,8 @@ pub(super) fn shutdown_runtime() -> Result<()> {
         return Ok(());
     }
 
-    if let Some(pool) = runtime_state.stateless_workers.lock().unwrap().as_ref() {
+    let mut pool = runtime_state.stateless_workers.lock().unwrap().take();
+    if let Some(pool) = pool.as_mut() {
         pool.shutdown();
     }
     runtime_state.engine.increment_epoch();
@@ -100,7 +101,7 @@ pub(super) fn shutdown_runtime() -> Result<()> {
             errors.push(format!("pipe process failed: {err}"));
         }
     }
-    if let Some(pool) = runtime_state.stateless_workers.lock().unwrap().as_ref() {
+    if let Some(pool) = pool {
         pool.join(&mut errors);
     }
     runtime_state.pipes.write().unwrap().clear();
