@@ -1,5 +1,8 @@
+mod cache;
+
 use super::pipe::PipeRegistryEntry;
 use super::*;
+use cache::{ComponentCache, ComponentKey};
 
 #[derive(Clone)]
 pub(super) struct LoadedModule {
@@ -12,47 +15,9 @@ pub(super) struct LoadedModule {
 }
 
 #[derive(Clone)]
-struct CachedComponent {
-    source: Arc<[u8]>,
-    prepared: PreparedComponent,
-}
-
-#[derive(Clone)]
 pub(super) struct PreparedComponent {
     pub(super) component: Component,
     pub(super) instance_pre: InstancePre<SyncWasmStates>,
-}
-
-const COMPONENT_CACHE_CAPACITY: usize = 32;
-
-#[derive(Default)]
-pub(super) struct ComponentCache {
-    entries: HashMap<(PathBuf, bool, bool), CachedComponent>,
-    insertion_order: VecDeque<(PathBuf, bool, bool)>,
-}
-
-impl ComponentCache {
-    fn insert(&mut self, key: (PathBuf, bool, bool), component: CachedComponent) {
-        if let std::collections::hash_map::Entry::Occupied(mut entry) =
-            self.entries.entry(key.clone())
-        {
-            entry.insert(component);
-            return;
-        }
-
-        if self.entries.len() == COMPONENT_CACHE_CAPACITY {
-            if let Some(oldest) = self.insertion_order.pop_front() {
-                self.entries.remove(&oldest);
-            }
-        }
-
-        self.insertion_order.push_back(key.clone());
-        self.entries.insert(key, component);
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.entries.clear();
-    }
 }
 
 #[derive(Clone)]
@@ -67,7 +32,7 @@ pub(super) struct RuntimeState {
     pub linker: Arc<Linker<SyncWasmStates>>,
     pub fuel_engine: Engine,
     pub fuel_linker: Arc<Linker<SyncWasmStates>>,
-    pub components: RwLock<ComponentCache>,
+    pub components: RwLock<ComponentCache<PreparedComponent>>,
     pub modules: RwLock<HashMap<String, LoadedModule>>,
     pub shared_interpreters: RwLock<HashMap<String, Arc<SharedInterpreterEntry>>>,
     pub sessions: RwLock<HashMap<String, Arc<WasmSession>>>,
@@ -97,7 +62,7 @@ impl RuntimeState {
         let linker = build_runtime_linker(&engine);
         let fuel_linker = build_runtime_linker(&fuel_engine);
 
-        let components = RwLock::new(ComponentCache::default());
+        let components = RwLock::new(ComponentCache::new());
         let modules = RwLock::new(HashMap::new());
         let shared_interpreters = RwLock::new(HashMap::new());
         let sessions = RwLock::new(HashMap::new());
@@ -133,22 +98,22 @@ impl RuntimeState {
 }
 
 fn load_component(path: &Path, use_fuel: bool, precompiled: bool) -> Result<PreparedComponent> {
-    let source: Arc<[u8]> = fs::read(path)
-        .map_err(|err| anyhow!("failed to read component `{}`: {err}", path.display()))?
-        .into();
-    let cache_key = (path.to_path_buf(), use_fuel, precompiled);
+    let source = fs::read(path)
+        .map_err(|err| anyhow!("failed to read component `{}`: {err}", path.display()))?;
+    let cache_key = ComponentKey {
+        path: path.to_path_buf(),
+        use_fuel,
+        precompiled,
+    };
 
     if let Some(cached) = runtime_state
         .components
         .read()
         .unwrap()
-        .entries
-        .get(&cache_key)
+        .get(&cache_key, &source)
     {
-        if cached.source == source {
-            metrics::observe_component_cache_hit();
-            return Ok(cached.prepared.clone());
-        }
+        metrics::observe_component_cache_hit();
+        return Ok(cached.clone());
     }
     metrics::observe_component_cache_miss();
 
@@ -198,18 +163,10 @@ fn load_component(path: &Path, use_fuel: bool, precompiled: bool) -> Result<Prep
     metrics::observe_compilation(compilation_started.elapsed());
 
     let mut components = runtime_state.components.write().unwrap();
-    if let Some(cached) = components.entries.get(&cache_key) {
-        if cached.source == source {
-            return Ok(cached.prepared.clone());
-        }
+    if let Some(cached) = components.get(&cache_key, &source) {
+        return Ok(cached.clone());
     }
-    components.insert(
-        cache_key,
-        CachedComponent {
-            source,
-            prepared: prepared.clone(),
-        },
-    );
+    components.insert(cache_key, source, prepared.clone());
 
     Ok(prepared)
 }
