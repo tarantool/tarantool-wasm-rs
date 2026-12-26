@@ -138,6 +138,14 @@ wasm.close_session(s)
 
 A session keeps one component instance and one store alive across calls, allowing in-memory guest state and resources to be reused between invocations.
 Calling `wasm.drop(module_uid)` closes all sessions belonging to that module.
+A guest trap ends the session worker and invalidates all its resources.
+Use `wasm.close_session` to release the session handle and open a new session
+to run further calls.
+
+An argument error in `session_batch` leaves the session usable. The worker
+releases resources created for results that Lua will never receive. Each
+destructor gets its own instruction budget. If cleanup itself traps, the
+error includes both failures and the session becomes unusable.
 
 `wasm.bind(module_uid)` uses the same execution model for a regular module. It
 opens a managed session, routes bound exports and resource methods through that

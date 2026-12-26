@@ -158,12 +158,3 @@ pub(super) fn start_wasm_interpreter_drop_resource(
         .map_err(|_| anyhow!("interpreter `{}` is closed", entry.path_key))?;
     Ok(result_rx)
 }
-
-pub(crate) fn tt_wasm_interpreter_drop_resource_detached(
-    entry: &Arc<SharedInterpreterEntry>,
-    id: u64,
-) {
-    let _ = entry
-        .cmd_tx
-        .send(InterpreterCommand::DropResource(id, None));
-}

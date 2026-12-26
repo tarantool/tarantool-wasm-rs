@@ -4,14 +4,13 @@ pub(super) fn run_session_worker(
     module_uid: String,
     execution: ModuleExecution,
     startup: WorkerStartup,
-    cmd_rx: std_mpsc::Receiver<SessionCommand>,
+    mut cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
 ) -> Result<()> {
     let WorkerStartup {
         caller_chain,
         ready_tx,
     } = startup;
     let instance_pre = &execution.instance_pre;
-    let component = instance_pre.component();
     let mut store = match execution.init_store(store::StoreIo::Files(&|| ready_tx.is_closed())) {
         Ok(store) => store,
         Err(err) => {
@@ -45,13 +44,23 @@ pub(super) fn run_session_worker(
         }
     };
     metrics::observe_instantiation(instantiation_started.elapsed());
-    let mut resources =
-        SessionResources::new(instance_pre.engine(), component, &instance, &mut store);
+    let mut resources = SessionResources::new(&execution, &instance, &mut store, 1);
     let mut scratch = CallScratch::default();
 
     let _ = ready_tx.send(Ok(()));
 
-    while let Ok(command) = cmd_rx.recv() {
+    let mut trapped = false;
+    while let Some(command) = cmd_rx.blocking_recv() {
+        // close() rejects new sends but leaves queued commands in the channel.
+        if trapped {
+            reject_after_trap(command);
+            continue;
+        }
+        // A trap invalidates every resource before TX sees the result.
+        let mut invalidate = || {
+            cmd_rx.close();
+            trapped = true;
+        };
         match command {
             SessionCommand::Call(job, result_tx) => {
                 execution.reset_store_fuel(&mut store);
@@ -62,34 +71,51 @@ pub(super) fn run_session_worker(
                     &job,
                     &mut scratch,
                 ));
+                if result.value.as_ref().is_err_and(calls::guest_trapped) {
+                    invalidate();
+                }
                 let _ = result_tx.send(Ok(result));
             }
             SessionCommand::Batch(jobs, result_tx) => {
                 let first_output = resources.next_id();
                 let mut consumed = Vec::new();
-                let values = jobs
-                    .iter()
-                    .map(|job| {
+                let mut values = rt.block_on(async {
+                    let mut values = Vec::with_capacity(jobs.len());
+                    for job in jobs {
                         execution.reset_store_fuel(&mut store);
-                        rt.block_on(execution.execute_on_instance(
-                            &mut store,
-                            &instance,
-                            calls::CallMode::Session {
-                                resources: &mut resources,
-                                consumed: &mut consumed,
-                            },
-                            job,
-                            &mut scratch,
-                        ))
-                    })
-                    .collect::<Result<Vec<_>>>();
-                if values.is_err() {
-                    rt.block_on(resources.discard_outputs(&mut store, first_output));
+                        let value = execution
+                            .execute_on_instance(
+                                &mut store,
+                                &instance,
+                                calls::CallMode::Session {
+                                    resources: &mut resources,
+                                    consumed: &mut consumed,
+                                },
+                                &job,
+                                &mut scratch,
+                            )
+                            .await?;
+                        values.push(value);
+                    }
+                    Ok(values)
+                });
+                if let Err(err) = &values {
+                    if calls::guest_trapped(err) {
+                        invalidate();
+                    } else if let Err(cleanup) =
+                        rt.block_on(resources.discard_outputs(&mut store, first_output))
+                    {
+                        invalidate();
+                        values = Err(anyhow!("{err:#} (batch cleanup failed: {cleanup:#})"));
+                    }
                 }
                 let _ = result_tx.send(Ok(SessionBatchResult::new(values, consumed)));
             }
             SessionCommand::DropResource(id, result_tx) => {
                 let result = rt.block_on(resources.drop_resource(&mut store, id));
+                if result.as_ref().is_err_and(calls::guest_trapped) {
+                    invalidate();
+                }
                 if let Some(result_tx) = result_tx {
                     let _ = result_tx.send(result);
                 }
@@ -99,4 +125,48 @@ pub(super) fn run_session_worker(
     }
 
     Ok(())
+}
+
+fn reject_after_trap(command: SessionCommand) {
+    let err = anyhow!("session is closed after a guest trap");
+    match command {
+        SessionCommand::Call(_, tx) => {
+            let _ = tx.send(Err(err));
+        }
+        SessionCommand::Batch(_, tx) => {
+            let _ = tx.send(Err(err));
+        }
+        SessionCommand::DropResource(_, Some(tx)) => {
+            let _ = tx.send(Err(err));
+        }
+        SessionCommand::DropResource(_, None) | SessionCommand::Close => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    #[test]
+    fn queued_commands_report_a_closed_session_after_a_trap() {
+        let (call, mut call_rx) = oneshot::channel();
+        let (batch, mut batch_rx) = oneshot::channel();
+        let (drop_tx, mut drop_rx) = oneshot::channel();
+        let job = CallJob::new(None, "read".into(), vec![]);
+        for command in [
+            SessionCommand::Call(job, call),
+            SessionCommand::Batch(vec![], batch),
+            SessionCommand::DropResource(1, Some(drop_tx)),
+        ] {
+            reject_after_trap(command);
+        }
+        for error in [
+            call_rx.try_recv().unwrap().err(),
+            batch_rx.try_recv().unwrap().err(),
+            drop_rx.try_recv().unwrap().err(),
+        ] {
+            assert!(error.unwrap().to_string().contains("session is closed"));
+        }
+    }
 }

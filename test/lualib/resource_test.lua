@@ -133,8 +133,11 @@ def double_latest():
 
     t.assert(wasm.drop(first_module))
     t.assert_equals(second_counters.peek(counter), 44)
+    local remaining = second_counters.counter.new(22)
     t.assert(counter:drop())
     t.assert(wasm.drop(second_module))
+    t.assert_not(remaining:is_alive())
+    t.assert_not(remaining:drop())
 end
 
 g.test_interpreter_export_recovery_keeps_resource_ids_distinct = function()
@@ -273,16 +276,82 @@ g.test_failed_batch_only_consumes_transferred_resources = function(cg)
     t.assert(wasm.close_session(session))
 end
 
+g.test_close_invalidates_session_resources = function(cg)
+    local session = wasm.open_session(cg.module)
+    local counter = wasm.session_call(session, 'test:resources/counters@0.1.0::[constructor]counter', 1)
+    t.assert(wasm.close_session(session))
+    t.assert_not(counter:is_alive())
+    t.assert_not(counter:drop())
+end
+
+local fuel_component = fio.pathjoin(fio.dirname(resource_component_path()), 'fuel.wasm')
+
+g.test_resource_method_preserves_large_integers = function()
+    local module = wasm.load(fuel_component)
+    local thing = wasm.bind(module).mk()
+    local value = 9007199254740993ULL
+    t.assert_equals(thing:echo(value), value)
+    t.assert(thing:drop())
+    t.assert(wasm.drop(module))
+end
+
+g.test_fuel_per_destructor = function()
+    local module = wasm.load(fuel_component, {max_instructions = 1000})
+    local session = wasm.open_session(module)
+    -- Each destructor fits the budget. Seven together exceed it.
+    local jobs = {}
+    for i = 1, 7 do jobs[i] = {'mk'} end
+    jobs[8] = {'read', 1}
+    t.assert_error_msg_contains('argument count mismatch', wasm.session_batch, session, jobs)
+    t.assert_equals(wasm.session_call(session, 'read'), 3)
+    jobs[8] = nil
+    local handles = wasm.session_batch(session, jobs)
+    for _, handle in ipairs(handles) do t.assert(handle:drop()) end
+    local remaining = wasm.session_batch(session, jobs)
+    t.assert(wasm.close_session(session))
+    t.assert_not(remaining[1]:is_alive())
+    t.assert(wasm.drop(module))
+end
+
+g.test_interpreter_recovers_from_destructor_trap = function()
+    local module = wasm.load(fuel_component, {interpreter = true, max_instructions = 100})
+    local bound = wasm.bind(module)
+    local first, second = bound.mk(), bound.mk()
+    t.assert_error_msg_contains('error while executing at wasm', first.drop, first)
+    t.assert_not(first:is_alive())
+    t.assert_not(second:is_alive())
+    t.assert_equals(bound.read(), 3)
+    t.assert(wasm.drop(module))
+end
+
+g.test_cleanup_trap_preserves_batch_error = function()
+    -- Even a fresh budget is insufficient for this destructor.
+    local module = wasm.load(fuel_component, {max_instructions = 100})
+    local session = wasm.open_session(module)
+    local previous = wasm.session_call(session, 'mk')
+    local ok, err = pcall(wasm.session_batch, session, {{'mk'}, {'read', 1}})
+    t.assert_error_msg_contains('is closed', wasm.session_call, session, 'read')
+    t.assert_not(ok)
+    t.assert_str_contains(tostring(err), 'argument count mismatch')
+    t.assert_str_contains(tostring(err), 'batch cleanup failed')
+    t.assert_not(previous:is_alive())
+    t.assert(wasm.close_session(session))
+    t.assert(wasm.drop(module))
+end
+
 g.test_session_call_trap_after_ownership_transfer = function(cg)
     local session = wasm.open_session(cg.module, {inherit_stderr = false})
     local selector = 'test:resources/counters@0.1.0::'
     local counter = wasm.session_call(session, selector .. '[constructor]counter', 42)
+    local other = wasm.session_call(session, selector .. '[constructor]counter', 11)
     -- The guest consumes the counter before its result overflows u32.
     local ok, err = pcall(wasm.session_call, session,
         selector .. 'consume-with-delta', counter, 4294967295)
     t.assert_not(ok)
     t.assert_str_contains(tostring(err), 'error while executing at wasm')
     t.assert_not(counter:is_alive())
+    t.assert_not(other:is_alive())
+    t.assert_not(other:drop())
 
     ok, err = pcall(wasm.session_call, session, selector .. 'peek', counter)
     t.assert_not(ok)

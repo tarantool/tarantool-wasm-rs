@@ -24,9 +24,12 @@ Concurrent session and interpreter starts return results to the right
 fiber. Lua callbacks reject waits that could deadlock.
 
 On argument errors, `wasm.session_batch` consumes only resources already
-transferred to the guest.
+transferred to the guest. Each resource destructor gets its own
+instruction budget.
 
-Interpreter recovery invalidates old resource handles.
+Interpreter recovery invalidates old resource handles. After a session
+closes or traps, `is_alive()` and `drop()` return `false` for its
+resources.
 
 Cancelling a fiber skips queued `wasm.call` jobs and remaining
 `wasm.batch` items.

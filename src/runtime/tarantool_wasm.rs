@@ -37,7 +37,7 @@ use anyhow::{anyhow, Context, Result};
 use lazy_static::lazy_static;
 use rmpv::Value as RmpvValue;
 use tarantool::{fiber, trigger::on_shutdown};
-use tokio::runtime::Builder;
+use tokio::{runtime::Builder, sync::mpsc};
 use wasmtime::{
     component::{
         types::ComponentItem, Component, ComponentExportIndex, HasData, Instance, InstancePre,
@@ -70,8 +70,7 @@ use self::{
     exports::{collect_exports, export_info_from_component_func},
     interpreter::{
         close_interpreter_impl, run_interpreter_worker, start_wasm_interpreter_drop_resource,
-        start_wasm_interpreter_export_call, tt_wasm_interpreter_drop_resource_detached,
-        InterpreterCommand, SharedInterpreterEntry,
+        start_wasm_interpreter_export_call, InterpreterCommand, SharedInterpreterEntry,
     },
     linker::{build_runtime_linker, runtime_config},
     reentrancy::{current_call_chain, ensure_target_not_active},

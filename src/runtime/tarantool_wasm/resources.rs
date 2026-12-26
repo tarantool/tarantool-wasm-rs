@@ -42,6 +42,7 @@ struct ResourceDescriptor {
 }
 
 pub(super) struct SessionResources {
+    fuel: Option<u64>,
     next_id: u64,
     values: HashMap<u64, ResourceAny>,
     descriptors: Vec<ResourceDescriptor>,
@@ -49,21 +50,13 @@ pub(super) struct SessionResources {
 
 impl SessionResources {
     pub(super) fn new(
-        engine: &Engine,
-        component: &Component,
-        instance: &Instance,
-        store: &mut Store<SyncWasmStates>,
-    ) -> Self {
-        Self::new_with_next_id(engine, component, instance, store, 1)
-    }
-
-    pub(super) fn new_with_next_id(
-        engine: &Engine,
-        component: &Component,
+        execution: &ModuleExecution,
         instance: &Instance,
         store: &mut Store<SyncWasmStates>,
         next_id: u64,
     ) -> Self {
+        let engine = execution.instance_pre.engine();
+        let component = execution.instance_pre.component();
         let mut descriptors = Vec::new();
         let component_ty = component.component_type();
         let mut discovery = ResourceDiscovery {
@@ -78,6 +71,7 @@ impl SessionResources {
             discovery.collect_item(item.ty, index, None, name);
         }
         Self {
+            fuel: execution.fuel,
             next_id,
             values: HashMap::new(),
             descriptors,
@@ -143,33 +137,44 @@ impl SessionResources {
         let Some(resource) = self.values.remove(&id) else {
             return Ok(false);
         };
-        resource.resource_drop_async(store).await?;
+        drop_resources(store, self.fuel, [resource]).await?;
         Ok(true)
     }
 
-    pub(super) async fn discard_outputs(&mut self, store: &mut Store<impl Send>, first: u64) {
-        // The worker runs the batch exclusively. Every new ID belongs to a
-        // result Lua will never receive, including resources nested in values.
-        for id in first..self.next_id {
-            // Attempt every destructor and preserve the original batch error.
-            let _ = self.drop_resource(store, id).await;
-        }
+    pub(super) async fn discard_outputs(
+        &mut self,
+        store: &mut Store<impl Send>,
+        first: u64,
+    ) -> Result<()> {
+        // The worker runs the batch exclusively. Only its new handles are unreachable.
+        let outputs = (first..self.next_id).filter_map(|id| self.values.remove(&id));
+        drop_resources(store, self.fuel, outputs).await
     }
 
-    pub(super) async fn drop_all(&mut self, store: &mut Store<SyncWasmStates>) -> Result<()> {
+    pub(super) async fn drop_all(&mut self, store: &mut Store<impl Send>) -> Result<()> {
         let resources = self.values.drain().map(|(_, resource)| resource);
-        let mut first_error = None;
-        for resource in resources {
-            if let Err(err) = resource.resource_drop_async(&mut *store).await {
-                if first_error.is_none() {
-                    first_error = Some(err);
-                }
-            }
+        drop_resources(store, self.fuel, resources).await
+    }
+}
+
+async fn drop_resources(
+    store: &mut Store<impl Send>,
+    fuel: Option<u64>,
+    resources: impl IntoIterator<Item = ResourceAny>,
+) -> Result<()> {
+    let mut first_error = None;
+    for resource in resources {
+        // Each destructor is a guest call with its own instruction budget.
+        if let Some(limit) = fuel {
+            store.set_fuel(limit)?;
         }
-        match first_error {
-            Some(err) => Err(err.into()),
-            None => Ok(()),
+        if let Err(err) = resource.resource_drop_async(&mut *store).await {
+            first_error.get_or_insert(err);
         }
+    }
+    match first_error {
+        Some(err) => Err(err.into()),
+        None => Ok(()),
     }
 }
 
@@ -344,6 +349,7 @@ mod tests {
         let mut store = Store::new(&Engine::default(), ());
         let resource = ResourceAny::try_from_resource(Resource::<()>::new_own(7), &mut store)?;
         let mut resources = SessionResources {
+            fuel: None,
             next_id: 1,
             values: HashMap::new(),
             descriptors: Vec::new(),
@@ -366,9 +372,33 @@ mod tests {
     }
 
     #[test]
+    fn every_destructor_gets_a_fresh_fuel_budget() -> Result<()> {
+        let engine = Engine::new(wasmtime::Config::new().consume_fuel(true))?;
+        let component = Component::new(
+            &engine,
+            include_bytes!("../../../test/lualib/wasm_component_test/resource_test/fuel.wasm"),
+        )?;
+        let mut store = Store::new(&engine, ());
+        store.set_fuel(1000)?;
+        Builder::new_current_thread().build()?.block_on(async {
+            let instance = Linker::new(&engine)
+                .instantiate_async(&mut store, &component)
+                .await?;
+            let mk = instance.get_typed_func::<(), (ResourceAny,)>(&mut store, "mk")?;
+            let mut resources = Vec::new();
+            for _ in 0..7 {
+                resources.push(mk.call_async(&mut store, ()).await?.0);
+            }
+            store.set_fuel(0)?;
+            drop_resources(&mut store, Some(1000), resources).await
+        })
+    }
+
+    #[test]
     fn failed_batch_discards_only_new_resources_without_reusing_ids() -> Result<()> {
         let mut store = Store::new(&Engine::default(), ());
         let mut resources = SessionResources {
+            fuel: None,
             next_id: 1,
             values: HashMap::new(),
             descriptors: Vec::new(),
@@ -381,7 +411,7 @@ mod tests {
         resources.lift(resource(3)?);
 
         let rt = Builder::new_current_thread().build()?;
-        rt.block_on(resources.discard_outputs(&mut store, first_output));
+        rt.block_on(resources.discard_outputs(&mut store, first_output))?;
         assert_eq!(resources.next_id(), first_output + 2);
         assert_eq!(resources.values.len(), 1);
         assert!(rt.block_on(resources.drop_resource(&mut store, previous))?);

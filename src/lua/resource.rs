@@ -67,7 +67,7 @@ impl ResourceState {
 
 impl Drop for ResourceState {
     fn drop(&mut self) {
-        if self.is_alive() {
+        if *self.alive.get_mut() {
             tt_wasm_instance_drop_resource_detached(self.instance.target(), self.id);
         }
     }
@@ -98,7 +98,11 @@ impl LuaWasmResource {
         if !self.0.alive.load(Ordering::Acquire) {
             return Err(LuaError::runtime("WIT resource has been dropped"));
         }
-        if !instance.target().resource_is_current(self.0.id) {
+        // Dispatch checks the session once per batch. Only an interpreter can
+        // replace its store while retaining the same instance identity.
+        if matches!(instance.target(), WasmInstanceTarget::Interpreter(_))
+            && !instance.target().resource_is_current(self.0.id)
+        {
             return Err(LuaError::runtime(format!(
                 "resource #{} is no longer available",
                 self.0.id

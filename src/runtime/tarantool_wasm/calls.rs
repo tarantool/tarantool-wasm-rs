@@ -168,6 +168,11 @@ impl CallMode<'_> {
     }
 }
 
+// A trapping host import can unwind the guest with a Wasm backtrace but no trap code.
+pub(super) fn guest_trapped(err: &anyhow::Error) -> bool {
+    err.is::<wasmtime::Trap>() || err.is::<wasmtime::WasmBacktrace>()
+}
+
 pub(super) async fn invoke_guest<T>(
     store: &mut Store<SyncWasmStates>,
     invoke: impl AsyncFnOnce(&mut Store<SyncWasmStates>) -> wasmtime::Result<T>,
@@ -235,7 +240,6 @@ impl ModuleExecution {
         job: &CallJob,
         scratch: &mut CallScratch,
     ) -> Result<RmpvValue> {
-        scratch.clear();
         // Keep early returns inside the block so all paths release the call
         // chain and clear the reusable buffers before the next job.
         let result = async {

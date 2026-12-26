@@ -437,8 +437,7 @@ impl ModuleExecution {
     }
 
     pub(super) fn reset_store_fuel(&self, store: &mut Store<SyncWasmStates>) {
-        if self.fuel {
-            let limit = self.config.max_instructions.unwrap_or(u64::MAX);
+        if let Some(limit) = self.fuel {
             let _ = store.set_fuel(limit);
         }
     }
