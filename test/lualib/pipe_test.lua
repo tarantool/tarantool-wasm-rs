@@ -49,6 +49,46 @@ g.test_join_preserves_binary_output_and_eof = function(cg)
     t.assert(eof)
 end
 
+g.test_uncontended_io_needs_no_fiber_channel = function(cg)
+    local process = wasm.pipe.spawn(cg.module)
+    cg.process = process
+    local channel, count = fiber.channel, 0
+    fiber.channel = function(...)
+        count = count + 1
+        return channel(...)
+    end
+    local ok, err = pcall(function()
+        local data = string.rep('x', 4096)
+        local opts = {timeout_ms = 5000}
+        t.assert(process:write(data, opts))
+        t.assert_equals(process:read(opts), data)
+        t.assert(process:write(data, opts))
+        t.assert_equals({process:read_any(opts)}, {'stdout', data, false})
+    end)
+    fiber.channel = channel
+    t.assert(ok, tostring(err))
+    t.assert_equals(count, 0)
+end
+
+g.test_queued_readers_keep_order_after_cancellation = function(cg)
+    local process = wasm.pipe.spawn(cg.module)
+    cg.process = process
+    local opts = {max_bytes = 1, timeout_ms = 5000}
+    local function reader()
+        local f = fiber.create(process.read, process, opts)
+        f:set_joinable(true)
+        return f
+    end
+    local first, second, third = reader(), reader(), reader()
+    first:cancel()
+    t.assert_not(first:join(5))
+    t.assert(process:write('abc'))
+    t.assert(process:close_stdin())
+    t.assert_equals({second:join(5)}, {true, 'a', false})
+    t.assert_equals({third:join(5)}, {true, 'b', false})
+    t.assert_equals(process:read(opts), 'c')
+end
+
 g.test_concurrent_round_trips_are_isolated = function(cg)
     local workers = {}
     local timeout = {timeout_ms = 5000}
