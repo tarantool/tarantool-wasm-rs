@@ -72,6 +72,19 @@ fn required_string(value: LuaValue, field: &str) -> LuaResult<String> {
 pub(super) fn parse_config_table(tbl: Option<LuaTable>) -> LuaResult<WasmConfig> {
     let mut cfg = WasmConfig::default();
     if let Some(t) = tbl {
+        if t.metatable().is_none() {
+            let mut fields = t.pairs::<LuaValue, LuaValue>();
+            match fields.next().transpose()? {
+                None => return Ok(cfg),
+                Some((LuaValue::String(name), LuaValue::Boolean(value)))
+                    if name == "interpreter" && fields.next().is_none() =>
+                {
+                    cfg.interpreter = value;
+                    return Ok(cfg);
+                }
+                _ => {}
+            }
+        }
         if let Some(value) = optional_bool(&t, "inherit_env")? {
             cfg.inherit_env = value;
         }

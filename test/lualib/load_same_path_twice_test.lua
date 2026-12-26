@@ -20,6 +20,35 @@ g.test_load_same_path_twice = function()
     wasm.drop(m2)
 end
 
+g.test_cached_alias_follows_retargeted_symlink = function()
+    local path = fio.abspath(fio.pathjoin(utils.get_test_dir(), 'lualib', 'wasm_component_test',
+        'export_test', 'c', 'adder.component.wasm'))
+    local dir = fio.tempdir()
+    local alias, copy = fio.pathjoin(dir, 'alias'), fio.pathjoin(dir, 'copy')
+    t.assert(fio.copyfile(path, copy))
+    t.assert(fio.symlink(path, alias))
+    local opts = {interpreter = true}
+    local before = wasm.stats().current.interpreters
+    local first = wasm.load(path, setmetatable({}, {__index = opts}))
+    t.assert_equals(wasm.stats().current.interpreters, before + 1)
+    local hits = wasm.stats().cache.components.hits
+    t.assert(wasm.drop(wasm.load(alias)))
+    t.assert_equals(wasm.stats().cache.components.hits, hits + 1)
+    local shared = wasm.load(alias, opts)
+    t.assert_equals(wasm.stats().current.interpreters, before + 1)
+    t.assert(wasm.drop(shared))
+    t.assert(fio.unlink(alias))
+    t.assert(fio.symlink(copy, alias))
+    local misses = wasm.stats().cache.components.misses
+    t.assert(wasm.drop(wasm.load(alias)))
+    t.assert_equals(wasm.stats().cache.components.misses, misses + 1)
+    local second = wasm.load(alias, opts)
+    t.assert_equals(wasm.stats().current.interpreters, before + 2)
+    t.assert(wasm.drop(first))
+    t.assert(wasm.drop(second))
+    fio.rmtree(dir)
+end
+
 g.test_precompiled_component = function()
     local path = fio.pathjoin(utils.get_test_dir(), "lualib", "wasm_component_test", "component_exports_test", "adder.wasm")
     local tmpdir = fio.tempdir()
