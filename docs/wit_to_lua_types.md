@@ -153,9 +153,9 @@ else
 end
 ```
 
-> **Limitations**:
-> `result<T, E>` **can only be used as a return type**.
-> It **is not supported** as a function parameter in the current Tarantool WASM implementation.
+> `wasm.call` supports `result<T, E>` only as a return type.
+> `wasm.session_call` also accepts it as an argument. Pass `{true, value}`
+> for the success case or `{false, err}` for the error case.
 
 > **Notes**:
 > Also it's important to understand that the behavior of `result<T, E>` in WebAssembly
@@ -209,7 +209,8 @@ component:t_variant({any = true})
 component:t_variant({restricted = {"a", "b"}})
 ```
 
-For a payload-less case, the input uses `{ none = true }`. The current return
+For a payload-less case, pass `{ none = true }`. Both `wasm.call` and
+`wasm.session_call` reject payloads such as `{ none = 42 }`. The current return
 conversion produces an empty table (`{}`), because Lua tables cannot retain a
 key whose value is `nil`.
 

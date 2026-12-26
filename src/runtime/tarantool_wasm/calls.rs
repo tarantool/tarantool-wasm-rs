@@ -5,7 +5,9 @@ use anyhow::{anyhow, Result};
 use hashbrown::{Equivalent, HashMap};
 use rmpv::Value as RmpvValue;
 use wasmtime::{
-    component::{types::Type, Component, ComponentExportIndex, Instance, InstancePre, Val},
+    component::{
+        types::Type, Component, ComponentExportIndex, Instance, InstancePre, ResourceAny, Val,
+    },
     AsContext, Store,
 };
 
@@ -14,7 +16,7 @@ use crate::runtime::metrics;
 
 use super::{instantiate_with_call_chain, CallJob, ExportCacheKey, SyncWasmStates};
 use super::{
-    resources::{from_session_val, to_session_val, SessionCallResult},
+    resources::{to_session_val, SessionCallResult},
     SessionResources,
 };
 
@@ -44,6 +46,18 @@ impl CallScratch {
         self.result_types.clear();
         self.wasm_args.clear();
         self.results.clear();
+    }
+
+    fn lower_args(
+        &mut self,
+        args: &[RmpvValue],
+        mut lower: impl FnMut(&Type, &RmpvValue) -> Result<Val>,
+    ) -> Result<()> {
+        self.wasm_args.reserve(args.len());
+        for (ty, arg) in self.param_types.iter().zip(args) {
+            self.wasm_args.push(lower(ty, arg)?);
+        }
+        Ok(())
     }
 }
 
@@ -89,15 +103,83 @@ pub(super) fn resolve_call_export_index(
     Ok(*cache.entry(key).or_insert(resolved))
 }
 
-fn values_to_rmpv(results_buf: &[Val]) -> Result<RmpvValue> {
-    match results_buf {
+fn values_to_rmpv(
+    scratch: &CallScratch,
+    mut lift_resource: impl FnMut(ResourceAny) -> Result<RmpvValue>,
+) -> Result<RmpvValue> {
+    match scratch.results.as_slice() {
         [] => Ok(RmpvValue::Nil),
-        [val] => val_to_rmpv(val),
-        many => {
-            let converted = many.iter().map(val_to_rmpv).collect::<Result<Vec<_>>>()?;
-            Ok(RmpvValue::Array(converted))
+        [value] => val_to_rmpv(&scratch.result_types[0], value, &mut lift_resource),
+        many => many
+            .iter()
+            .zip(&scratch.result_types)
+            .map(|(value, ty)| val_to_rmpv(ty, value, &mut lift_resource))
+            .collect::<Result<_>>()
+            .map(RmpvValue::Array),
+    }
+}
+
+pub(super) enum CallMode<'a> {
+    Plain,
+    Session {
+        resources: &'a mut SessionResources,
+        consumed: &'a mut Vec<u64>,
+    },
+}
+
+impl CallMode<'_> {
+    fn lower_arguments(&mut self, args: &[RmpvValue], scratch: &mut CallScratch) -> Result<()> {
+        match self {
+            Self::Plain => scratch
+                .lower_args(args, to_component_val)
+                .inspect_err(|_| metrics::observe_conversion_error("arguments")),
+            Self::Session {
+                resources,
+                consumed,
+            } => {
+                let mut taken = Vec::new();
+                if let Err(err) = scratch.lower_args(args, |ty, arg| {
+                    to_session_val(ty, arg, resources, &mut taken)
+                }) {
+                    resources.restore(taken);
+                    metrics::observe_conversion_error("resource_arguments");
+                    return Err(err);
+                }
+                // Only lowering can roll back ownership. A later trap or
+                // lifting error must still invalidate transferred handles.
+                consumed.extend(taken.into_iter().map(|(id, _)| id));
+                Ok(())
+            }
         }
     }
+
+    fn lift_results(self, scratch: &CallScratch) -> Result<RmpvValue> {
+        match self {
+            Self::Plain => values_to_rmpv(scratch, |resource| {
+                Err(anyhow!("Unsupported Val: Resource({resource:?})"))
+            })
+            .inspect_err(|_| metrics::observe_conversion_error("results")),
+            Self::Session { resources, .. } => {
+                values_to_rmpv(scratch, |resource| Ok(resources.lift(resource)))
+                    .inspect_err(|_| metrics::observe_conversion_error("resource_results"))
+            }
+        }
+    }
+}
+
+pub(super) async fn invoke_guest<T>(
+    store: &mut Store<SyncWasmStates>,
+    invoke: impl AsyncFnOnce(&mut Store<SyncWasmStates>) -> wasmtime::Result<T>,
+) -> Result<T> {
+    let fuel_before = store.get_fuel().ok();
+    let started = Instant::now();
+    let result = invoke(store).await;
+    metrics::observe_guest_execution(started.elapsed());
+    metrics::observe_fuel(fuel_before, store.get_fuel().ok());
+    if let Err(err) = &result {
+        metrics::observe_trap(err);
+    }
+    result.map_err(Into::into)
 }
 
 pub(super) async fn execute_call_job(
@@ -108,104 +190,21 @@ pub(super) async fn execute_call_job(
     job: &CallJob,
     scratch: &mut CallScratch,
 ) -> Result<RmpvValue> {
-    scratch.clear();
     let started = Instant::now();
     let instance_result =
         instantiate_with_call_chain(store, instance_pre, job.call_chain.clone()).await;
     metrics::observe_instantiation(started.elapsed());
     let instance = instance_result?;
-    execute_call_job_on_instance(store, &instance, component, export_cache, job, scratch).await
-}
-
-pub(super) async fn execute_call_job_on_instance(
-    store: &mut Store<SyncWasmStates>,
-    instance: &Instance,
-    component: &Component,
-    export_cache: &ExportCache,
-    job: &CallJob,
-    scratch: &mut CallScratch,
-) -> Result<RmpvValue> {
-    scratch.clear();
-    let result =
-        execute_call_job_on_instance_inner(store, instance, component, export_cache, job, scratch)
-            .await;
-    store.data_mut().leave_call();
-    scratch.clear();
-    result
-}
-
-async fn execute_call_job_on_instance_inner(
-    store: &mut Store<SyncWasmStates>,
-    instance: &Instance,
-    component: &Component,
-    export_cache: &ExportCache,
-    job: &CallJob,
-    scratch: &mut CallScratch,
-) -> Result<RmpvValue> {
-    let state = store.data_mut();
-    state.set_caller_session_id(job.caller_session_id);
-    state.enter_call(job.call_chain.clone())?;
-    let func_index = resolve_call_export_index(component, export_cache, job)?;
-
-    let export = instance
-        .get_func(&mut *store, func_index)
-        .ok_or_else(|| anyhow!("function export `{}` not found", job.func))?;
-
-    let export_ty = export.ty(store.as_context());
-    scratch
-        .param_types
-        .extend(export_ty.params().map(|(_, ty)| ty));
-    let param_count = scratch.param_types.len();
-
-    if job.args.len() != param_count {
-        return Err(anyhow!(
-            "argument count mismatch for `{}`: expected {}, got {}",
-            job.func,
-            param_count,
-            job.args.len()
-        ));
-    }
-
-    let lowering_started = Instant::now();
-    scratch.wasm_args.reserve(param_count);
-    let lowering_result = (|| {
-        for (ty, val) in scratch.param_types.iter().zip(job.args.iter()) {
-            match to_component_val(ty, val) {
-                Ok(value) => scratch.wasm_args.push(value),
-                Err(err) => {
-                    metrics::observe_conversion_error("arguments");
-                    return Err(err);
-                }
-            }
-        }
-        Ok(())
-    })();
-    metrics::observe_argument_lowering(lowering_started.elapsed());
-    lowering_result?;
-
-    scratch.result_types.extend(export_ty.results());
-    scratch
-        .results
-        .resize(scratch.result_types.len(), Val::Bool(false));
-
-    let fuel_before = store.get_fuel().ok();
-    let started = Instant::now();
-    let call_result = export
-        .call_async(&mut *store, &scratch.wasm_args, &mut scratch.results)
-        .await;
-    metrics::observe_guest_execution(started.elapsed());
-    metrics::observe_fuel(fuel_before, store.get_fuel().ok());
-    if let Err(err) = &call_result {
-        metrics::observe_trap(err);
-    }
-    call_result?;
-
-    let lifting_started = Instant::now();
-    let result = values_to_rmpv(&scratch.results);
-    metrics::observe_result_lifting(lifting_started.elapsed());
-    result.inspect_err(|_| {
-        metrics::observe_conversion_error("results");
-    })
+    execute_call_job_on_instance(
+        store,
+        &instance,
+        component,
+        export_cache,
+        CallMode::Plain,
+        job,
+        scratch,
+    )
+    .await
 }
 
 pub(super) async fn execute_session_call_job_on_instance(
@@ -216,112 +215,112 @@ pub(super) async fn execute_session_call_job_on_instance(
     resources: &mut SessionResources,
     job: &CallJob,
     scratch: &mut CallScratch,
-) -> Result<SessionCallResult> {
-    scratch.clear();
-    let result = execute_session_call_job_on_instance_inner(
+) -> SessionCallResult {
+    let mut consumed = Vec::new();
+    let value = execute_call_job_on_instance(
         store,
         instance,
         component,
         export_cache,
-        resources,
+        CallMode::Session {
+            resources,
+            consumed: &mut consumed,
+        },
         job,
         scratch,
     )
+    .await;
+    SessionCallResult { value, consumed }
+}
+
+pub(super) async fn execute_call_job_on_instance(
+    store: &mut Store<SyncWasmStates>,
+    instance: &Instance,
+    component: &Component,
+    export_cache: &ExportCache,
+    mut mode: CallMode<'_>,
+    job: &CallJob,
+    scratch: &mut CallScratch,
+) -> Result<RmpvValue> {
+    scratch.clear();
+    // Keep early returns inside the block so all paths release the call
+    // chain and clear the reusable buffers before the next job.
+    let result = async {
+        let state = store.data_mut();
+        state.set_caller_session_id(job.caller_session_id);
+        state.enter_call(job.call_chain.clone())?;
+        let func_index = resolve_call_export_index(component, export_cache, job)?;
+
+        let export = instance
+            .get_func(&mut *store, func_index)
+            .ok_or_else(|| anyhow!("function export `{}` not found", job.func))?;
+
+        let export_ty = export.ty(store.as_context());
+        scratch
+            .param_types
+            .extend(export_ty.params().map(|(_, ty)| ty));
+        let param_count = scratch.param_types.len();
+
+        if job.args.len() != param_count {
+            return Err(anyhow!(
+                "argument count mismatch for `{}`: expected {}, got {}",
+                job.func,
+                param_count,
+                job.args.len()
+            ));
+        }
+
+        let lowering_started = Instant::now();
+        let args = mode.lower_arguments(&job.args, scratch);
+        metrics::observe_argument_lowering(lowering_started.elapsed());
+        args?;
+
+        scratch.result_types.extend(export_ty.results());
+        scratch
+            .results
+            .resize(scratch.result_types.len(), Val::Bool(false));
+
+        invoke_guest(store, async |store| {
+            export
+                .call_async(store, &scratch.wasm_args, &mut scratch.results)
+                .await
+        })
+        .await?;
+
+        let lifting_started = Instant::now();
+        let result = mode.lift_results(scratch);
+        metrics::observe_result_lifting(lifting_started.elapsed());
+        result
+    }
     .await;
     store.data_mut().leave_call();
     scratch.clear();
     result
 }
 
-async fn execute_session_call_job_on_instance_inner(
-    store: &mut Store<SyncWasmStates>,
-    instance: &Instance,
-    component: &Component,
-    export_cache: &ExportCache,
-    resources: &mut SessionResources,
-    job: &CallJob,
-    scratch: &mut CallScratch,
-) -> Result<SessionCallResult> {
-    let state = store.data_mut();
-    state.set_caller_session_id(job.caller_session_id);
-    state.enter_call(job.call_chain.clone())?;
-    let func_index = resolve_call_export_index(component, export_cache, job)?;
-    let export = instance
-        .get_func(&mut *store, func_index)
-        .ok_or_else(|| anyhow!("function export `{}` not found", job.func))?;
-    let export_ty = export.ty(store.as_context());
-    scratch
-        .param_types
-        .extend(export_ty.params().map(|(_, ty)| ty));
-    let param_count = scratch.param_types.len();
-    if job.args.len() != param_count {
-        return Err(anyhow!(
-            "argument count mismatch for `{}`: expected {}, got {}",
-            job.func,
-            param_count,
-            job.args.len()
-        ));
-    }
-
-    let mut consumed = Vec::new();
-    let lowering_started = Instant::now();
-    scratch.wasm_args.reserve(param_count);
-    let lowering_result = (|| {
-        for (ty, value) in scratch.param_types.iter().zip(job.args.iter()) {
-            scratch
-                .wasm_args
-                .push(to_session_val(ty, value, resources, &mut consumed)?);
-        }
-        Ok(())
-    })();
-    metrics::observe_argument_lowering(lowering_started.elapsed());
-    match lowering_result {
-        Ok(()) => {}
-        Err(err) => {
-            metrics::observe_conversion_error("resource_arguments");
-            resources.restore(consumed);
-            return Err(err);
-        }
-    }
-    let consumed = consumed.iter().map(|(id, _)| *id).collect();
-
-    scratch.result_types.extend(export_ty.results());
-    scratch
-        .results
-        .resize(scratch.result_types.len(), Val::Bool(false));
-    let fuel_before = store.get_fuel().ok();
-    let started = Instant::now();
-    let call_result = export
-        .call_async(&mut *store, &scratch.wasm_args, &mut scratch.results)
-        .await;
-    metrics::observe_guest_execution(started.elapsed());
-    metrics::observe_fuel(fuel_before, store.get_fuel().ok());
-    if let Err(err) = &call_result {
-        metrics::observe_trap(err);
-    }
-    call_result?;
-
-    let lifting_started = Instant::now();
-    let value = match scratch.results.as_slice() {
-        [] => Ok(RmpvValue::Nil),
-        [value] => from_session_val(&scratch.result_types[0], value, resources),
-        values => values
-            .iter()
-            .zip(scratch.result_types.iter())
-            .map(|(value, ty)| from_session_val(ty, value, resources))
-            .collect::<Result<_>>()
-            .map(RmpvValue::Array),
-    };
-    metrics::observe_result_lifting(lifting_started.elapsed());
-    let value = value.inspect_err(|_| metrics::observe_conversion_error("resource_results"))?;
-    Ok(SessionCallResult { value, consumed })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{CallScratch, ExportCacheKey, ExportCacheKeyRef};
+    use super::{values_to_rmpv, CallScratch, ExportCacheKey, ExportCacheKeyRef, RmpvValue};
     use hashbrown::HashMap;
     use wasmtime::component::{types::Type, Val};
+
+    #[test]
+    fn result_shape_depends_on_export_arity() {
+        let mut scratch = CallScratch::default();
+        let lift = |scratch: &CallScratch| values_to_rmpv(scratch, |_| unreachable!()).unwrap();
+        assert_eq!(lift(&scratch), RmpvValue::Nil);
+
+        scratch.result_types.push(Type::S8);
+        scratch.results.push(Val::S8(-1));
+        assert_eq!(lift(&scratch), RmpvValue::from(-1));
+
+        scratch.result_types.push(Type::Bool);
+        scratch.results.push(Val::Bool(true));
+        assert_eq!(
+            lift(&scratch),
+            RmpvValue::Array(vec![(-1).into(), true.into()])
+        );
+    }
 
     #[test]
     fn call_scratch_clear_preserves_buffer_capacity() {

@@ -12,7 +12,7 @@ use super::resource::{
 use crate::bindings::lua_callback::{callback_registry_key, install_callback_runner};
 use crate::runtime::convert::{from_rmpv, msgpack_bytes_to_rmpv, rmpv_to_msgpack_bytes, to_rmpv};
 use crate::runtime::metrics::TimingSnapshot;
-use crate::runtime::tarantool_wasm::resources::SessionCallResult;
+use crate::runtime::tarantool_wasm::resources::{SessionBatchResult, SessionCallResult};
 use crate::runtime::tarantool_wasm::{
     start_wasm_call_function, start_wasm_call_functions, start_wasm_instance_call,
     start_wasm_session_call_functions_with_ownership, tt_wasm_bind_instance, tt_wasm_close_session,
@@ -616,13 +616,14 @@ impl LuaUserData for LuaInstanceCallHandle {
                 .ok_or_else(|| LuaError::runtime("instance call result already taken"))?;
             let result = receiver.recv_ready().map_err(mlua::Error::external)?;
             mark_consumed(&used, &result.consumed);
-            from_rmpv_with_instance(lua, &result.value, instance)
+            let value = result.value.map_err(mlua::Error::external)?;
+            from_rmpv_with_instance(lua, &value, instance)
         });
     }
 }
 
 struct LuaSessionBatchState {
-    receiver: Option<WorkerResultReceiver<Vec<SessionCallResult>>>,
+    receiver: Option<WorkerResultReceiver<SessionBatchResult>>,
     instance: Arc<InstanceLease>,
     used: Vec<LuaWasmResource>,
 }
@@ -656,11 +657,12 @@ impl LuaUserData for LuaSessionBatchHandle {
                     std::mem::take(&mut state.used),
                 )
             };
-            let results = receiver.recv_ready().map_err(mlua::Error::external)?;
+            let batch = receiver.recv_ready().map_err(mlua::Error::external)?;
+            mark_consumed(&used, &batch.consumed);
+            let results = batch.values.map_err(mlua::Error::external)?;
             let results_table = lua.create_table()?;
             for (index, result) in results.into_iter().enumerate() {
-                mark_consumed(&used, &result.consumed);
-                let value = from_rmpv_with_instance(lua, &result.value, Arc::clone(&instance))?;
+                let value = from_rmpv_with_instance(lua, &result, Arc::clone(&instance))?;
                 results_table.set(index + 1, value)?;
             }
             Ok(LuaValue::Table(results_table))

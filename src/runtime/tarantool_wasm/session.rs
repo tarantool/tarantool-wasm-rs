@@ -1,8 +1,11 @@
+mod worker;
+
 use super::*;
+use resources::SessionBatchResult;
 
 pub(super) enum SessionCommand {
     Call(CallJob, WorkerResultSender<SessionCallResult>),
-    Batch(Vec<CallJob>, WorkerResultSender<Vec<SessionCallResult>>),
+    Batch(Vec<CallJob>, WorkerResultSender<SessionBatchResult>),
     DropResource(u64, Option<WorkerResultSender<()>>),
     Close(WorkerResultSender<()>),
 }
@@ -70,135 +73,6 @@ impl WasmInstanceTarget {
     }
 }
 
-pub(super) fn run_session_worker(
-    module_uid: String,
-    prepared: PreparedComponent,
-    config: WasmConfig,
-    with_fuel: bool,
-    export_cache: Arc<ExportCache>,
-    startup: WorkerStartup,
-    cmd_rx: std_mpsc::Receiver<SessionCommand>,
-) -> Result<()> {
-    let WorkerStartup {
-        caller_chain,
-        ready_tx,
-    } = startup;
-    let PreparedComponent {
-        component,
-        instance_pre,
-    } = prepared;
-    let engine = if with_fuel {
-        &runtime_state.fuel_engine
-    } else {
-        &runtime_state.engine
-    };
-    let mut store = match init_store(engine, &config, with_fuel) {
-        Ok(store) => store,
-        Err(err) => {
-            let init_error =
-                anyhow!("failed to initialize session for module `{module_uid}`: {err:#}");
-            let _ = ready_tx.send(Err(anyhow!("{init_error:#}")));
-            return Err(init_error);
-        }
-    };
-
-    let runtime_started = std::time::Instant::now();
-    let rt = Builder::new_current_thread()
-        .enable_time()
-        .enable_io()
-        .build()
-        .unwrap();
-    metrics::observe_runtime_setup(runtime_started.elapsed());
-
-    let instantiation_started = std::time::Instant::now();
-    let instance = match rt.block_on(instantiate_with_call_chain(
-        &mut store,
-        &instance_pre,
-        caller_chain,
-    )) {
-        Ok(instance) => instance,
-        Err(err) => {
-            let init_error =
-                anyhow!("failed to instantiate session for module `{module_uid}`: {err}");
-            let _ = ready_tx.send(Err(anyhow!("{init_error}")));
-            return Err(init_error);
-        }
-    };
-    metrics::observe_instantiation(instantiation_started.elapsed());
-    let mut resources = SessionResources::new(engine, &component, &instance, &mut store);
-    let mut scratch = CallScratch::default();
-
-    let _ = ready_tx.send(Ok(()));
-
-    loop {
-        let command = match cmd_rx.recv() {
-            Ok(command) => command,
-            Err(_) => break,
-        };
-        match command {
-            SessionCommand::Call(job, result_tx) => {
-                reset_store_fuel(&mut store, with_fuel, &config);
-                let result = rt.block_on(async {
-                    execute_session_call_job_on_instance(
-                        &mut store,
-                        &instance,
-                        &component,
-                        export_cache.as_ref(),
-                        &mut resources,
-                        &job,
-                        &mut scratch,
-                    )
-                    .await
-                });
-                let _ = result_tx.send(result);
-            }
-            SessionCommand::Batch(jobs, result_tx) => {
-                let mut results_all = Vec::with_capacity(jobs.len());
-                let mut batch_result = Ok(());
-                for job in jobs {
-                    reset_store_fuel(&mut store, with_fuel, &config);
-                    match rt.block_on(async {
-                        execute_session_call_job_on_instance(
-                            &mut store,
-                            &instance,
-                            &component,
-                            export_cache.as_ref(),
-                            &mut resources,
-                            &job,
-                            &mut scratch,
-                        )
-                        .await
-                    }) {
-                        Ok(value) => results_all.push(value),
-                        Err(err) => {
-                            batch_result = Err(err);
-                            break;
-                        }
-                    }
-                }
-
-                let _ = result_tx.send(match batch_result {
-                    Ok(()) => Ok(results_all),
-                    Err(err) => Err(err),
-                });
-            }
-            SessionCommand::DropResource(id, result_tx) => {
-                let result = rt.block_on(resources.drop_resource(&mut store, id));
-                if let Some(result_tx) = result_tx {
-                    let _ = result_tx.send(result);
-                }
-            }
-            SessionCommand::Close(done_tx) => {
-                let result = rt.block_on(resources.drop_all(&mut store));
-                let _ = done_tx.send(result);
-                break;
-            }
-        }
-    }
-
-    Ok(())
-}
-
 pub(super) fn close_session_impl(session_handle: &str, session: Arc<WasmSession>) -> Result<()> {
     let (close_tx, close_rx) = worker_result_channel();
     if session.cmd_tx.send(SessionCommand::Close(close_tx)).is_ok() {
@@ -247,7 +121,7 @@ pub fn tt_wasm_open_session(module_uid: String, config: Option<WasmConfig>) -> R
 
     let module_uid_for_thread = module_uid.clone();
     let worker = spawn_tt_thread("wasm-session".to_string(), move || {
-        run_session_worker(
+        worker::run_session_worker(
             module_uid_for_thread,
             PreparedComponent {
                 component,
@@ -366,7 +240,7 @@ pub fn tt_wasm_session_call_function(
     func: String,
     args: Vec<RmpvValue>,
 ) -> Result<RmpvValue> {
-    Ok(tt_wasm_session_call_function_with_ownership(session_handle, interface, func, args)?.value)
+    tt_wasm_session_call_function_with_ownership(session_handle, interface, func, args)?.value
 }
 
 pub(crate) fn start_wasm_session_call_function_with_ownership(
@@ -418,18 +292,13 @@ pub fn tt_wasm_session_call_functions(
     session_handle: String,
     calls: Vec<(Option<String>, String, Vec<RmpvValue>)>,
 ) -> Result<Vec<RmpvValue>> {
-    Ok(
-        tt_wasm_session_call_functions_with_ownership(session_handle, calls)?
-            .into_iter()
-            .map(|result| result.value)
-            .collect(),
-    )
+    tt_wasm_session_call_functions_with_ownership(session_handle, calls)?.values
 }
 
 pub(crate) fn start_wasm_session_call_functions_with_ownership(
     session_handle: String,
     calls: Vec<(Option<String>, String, Vec<RmpvValue>)>,
-) -> Result<WorkerResultReceiver<Vec<SessionCallResult>>> {
+) -> Result<WorkerResultReceiver<SessionBatchResult>> {
     lifecycle::ensure_running()?;
     let caller_session_id = current_session_id();
     let session = runtime_state
@@ -461,7 +330,7 @@ pub(crate) fn start_wasm_session_call_functions_with_ownership(
 pub(crate) fn tt_wasm_session_call_functions_with_ownership(
     session_handle: String,
     calls: Vec<(Option<String>, String, Vec<RmpvValue>)>,
-) -> Result<Vec<SessionCallResult>> {
+) -> Result<SessionBatchResult> {
     start_wasm_session_call_functions_with_ownership(session_handle, calls)?.recv()
 }
 
