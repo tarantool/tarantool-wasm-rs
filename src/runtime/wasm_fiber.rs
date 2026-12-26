@@ -45,21 +45,37 @@ const EXECUTION_COMPLETED: u8 = 2;
 /// Shutdown remains global and takes precedence over local cancellation.
 pub(crate) fn configure_epoch_deadline(
     store: &mut Store<SyncWasmStates>,
-    canceled: Option<Arc<AtomicU8>>,
+    canceled: impl Fn() -> bool + Send + Sync + 'static,
 ) {
     store.set_epoch_deadline(1);
     store.epoch_deadline_callback(move |_| {
         if lifecycle::state() != RuntimeLifecycle::Running {
             return Err(wasmtime::Error::msg("WASM runtime is stopping"));
         }
-        if canceled
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Acquire) == EXECUTION_CANCELED)
-        {
+        if canceled() {
             return Err(wasmtime::Error::msg("WASM execution canceled"));
         }
         Ok(UpdateDeadline::Continue(1))
     });
+}
+
+// Tick immediately even if the OS refuses a helper thread. A concurrent
+// deadline renewal can miss the first tick, so repeat until the guest exits.
+pub(crate) fn interrupt_until(engine: &Engine, finished: impl Fn() -> bool + Send + 'static) {
+    engine.increment_epoch();
+    if finished() {
+        return;
+    }
+    let engine = engine.clone();
+    let _ = thread::Builder::new()
+        .name("wasm-epoch-cancel".into())
+        .spawn(move || loop {
+            thread::sleep(Duration::from_millis(2));
+            if finished() {
+                break;
+            }
+            engine.increment_epoch();
+        });
 }
 
 struct CompletionGuard(Arc<AtomicU8>);
@@ -102,23 +118,12 @@ impl WasmFiberCanceler {
             Err(EXECUTION_CANCELED) => false,
             Err(_) => return,
         };
-        // Abort wakes I/O. Tick synchronously for CPU-bound guests even if
-        // the OS refuses a new thread. A concurrent deadline renewal can
-        // miss that tick, so keep ticking until the task exits.
         self.task.abort();
-        self.engine.increment_epoch();
-        if first && !self.task.is_finished() {
-            let engine = self.engine.clone();
+        if first {
             let task = self.task.clone();
-            let _ = thread::Builder::new()
-                .name("wasm-epoch-cancel".into())
-                .spawn(move || loop {
-                    thread::sleep(Duration::from_millis(2));
-                    if task.is_finished() {
-                        break;
-                    }
-                    engine.increment_epoch();
-                });
+            interrupt_until(&self.engine, move || task.is_finished());
+        } else {
+            self.engine.increment_epoch();
         }
     }
 
@@ -152,7 +157,10 @@ impl WasmFiber {
         let cancel_state = Arc::new(AtomicU8::new(EXECUTION_RUNNING));
         let completion = CompletionGuard(Arc::clone(&cancel_state));
         let engine = store.engine().clone();
-        configure_epoch_deadline(&mut store, Some(Arc::clone(&cancel_state)));
+        let state = Arc::clone(&cancel_state);
+        configure_epoch_deadline(&mut store, move || {
+            state.load(Ordering::Acquire) == EXECUTION_CANCELED
+        });
         store.data_mut().transactions_allowed = true;
         let command_pre = CommandPre::new(instance_pre)?;
 

@@ -80,6 +80,62 @@ pub(super) fn worker_result_channel<T>() -> (WorkerResultSender<T>, WorkerResult
 pub(super) struct WorkerStartup {
     pub(super) caller_chain: CallChain,
     pub(super) ready_tx: WorkerResultSender<()>,
+    pub(super) cancelled: Arc<AtomicBool>,
+}
+
+pub(super) struct CancelStartup {
+    engine: Engine,
+    flag: std::sync::Weak<AtomicBool>,
+}
+
+impl CancelStartup {
+    pub(super) fn new(engine: &Engine) -> Self {
+        Self {
+            engine: engine.clone(),
+            flag: std::sync::Weak::new(),
+        }
+    }
+
+    pub(super) fn arm(&mut self) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(false));
+        self.flag = Arc::downgrade(&flag);
+        flag
+    }
+}
+
+impl Drop for CancelStartup {
+    fn drop(&mut self) {
+        if let Some(flag) = self.flag.upgrade() {
+            flag.store(true, Ordering::Release);
+            drop(flag); // Only the worker should keep the epoch ticker alive.
+            let worker = self.flag.clone();
+            crate::runtime::wasm_fiber::interrupt_until(&self.engine, move || {
+                worker.strong_count() == 0
+            });
+        }
+    }
+}
+
+impl WorkerStartup {
+    pub(super) fn channel(
+        engine: &Engine,
+    ) -> (Self, impl std::future::Future<Output = Result<()>>) {
+        let (ready_tx, ready_rx) = worker_result_channel();
+        let mut guard = CancelStartup::new(engine);
+        let cancelled = guard.arm();
+        let startup = Self {
+            caller_chain: current_call_chain(),
+            ready_tx,
+            cancelled,
+        };
+        let ready = async move {
+            // The store releases its flag before publication. An earlier
+            // drop of this future interrupts even a CPU-bound start function.
+            let _guard = guard;
+            ready_rx.wait_for_startup().await
+        };
+        (startup, ready)
+    }
 }
 
 #[derive(Clone, Debug, Hash, Eq, PartialEq)]

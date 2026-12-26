@@ -89,7 +89,7 @@ async fn interpreter_call(lua: Lua, args: LuaMultiValue) -> LuaResult<Value> {
     from_rmpv(&lua, &result_val)
 }
 
-fn interpreter_key(_: &Lua, module_uid: String) -> LuaResult<String> {
+fn interpreter_key(_: &Lua, module_uid: String) -> LuaResult<u64> {
     tt_wasm_interpreter_key(module_uid).map_err(mlua::Error::external)
 }
 

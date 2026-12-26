@@ -20,7 +20,7 @@ fn decode_exec_response(value: RmpvValue) -> Result<()> {
 
 struct InterpreterInstanceCtx<'a> {
     path_key: &'a str,
-    first_resource_id: &'a AtomicU64,
+    state: &'a InterpreterState,
     execution: &'a ModuleExecution,
     rt: &'a tokio::runtime::Runtime,
 }
@@ -35,10 +35,10 @@ fn instantiate_interpreter_instance(
     ctx: &InterpreterInstanceCtx<'_>,
     next_resource_id: u64,
     caller_chain: CallChain,
-    cancelled: &dyn Fn() -> bool,
+    cancelled: Arc<AtomicBool>,
 ) -> Result<InterpreterInstance> {
     let instance_pre = &ctx.execution.instance_pre;
-    let mut store = ctx.execution.init_store(store::StoreIo::Files(cancelled))?;
+    let mut store = ctx.execution.init_worker_store(cancelled)?;
     let started = std::time::Instant::now();
     let instance = ctx
         .rt
@@ -53,6 +53,7 @@ fn instantiate_interpreter_instance(
                 ctx.path_key
             )
         })?;
+    crate::runtime::wasm_fiber::configure_epoch_deadline(&mut store, || false);
     metrics::observe_instantiation(started.elapsed());
     let resources = SessionResources::new(ctx.execution, &instance, &mut store, next_resource_id);
     Ok(InterpreterInstance {
@@ -106,8 +107,13 @@ impl InterpreterInstance {
         }
         // Old Lua handles can outlive the store. Never recycle their IDs.
         let next_id = self.resources.next_id();
-        ctx.first_resource_id.store(next_id, Ordering::Release);
-        match instantiate_interpreter_instance(ctx, next_id, chain, &|| false) {
+        ctx.state
+            .first_resource_id
+            .store(next_id, Ordering::Release);
+        let Some(cancelled) = ctx.state.begin_recovery() else {
+            return false;
+        };
+        match instantiate_interpreter_instance(ctx, next_id, chain, cancelled) {
             Ok(replacement) => {
                 *self = replacement;
                 true
@@ -126,13 +132,14 @@ impl InterpreterInstance {
 pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
     path_key: String,
     execution: ModuleExecution,
-    first_resource_id: &AtomicU64,
+    shared: &InterpreterState,
     startup: WorkerStartup,
     cmd_rx: std_mpsc::Receiver<InterpreterCommand>,
 ) -> Result<()> {
     let WorkerStartup {
         caller_chain,
         ready_tx,
+        cancelled,
     } = startup;
     let runtime_started = std::time::Instant::now();
     let rt = Builder::new_current_thread()
@@ -144,19 +151,18 @@ pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
 
     let instance_ctx = InterpreterInstanceCtx {
         path_key: &path_key,
-        first_resource_id,
+        state: shared,
         execution: &execution,
         rt: &rt,
     };
-    let mut state = match instantiate_interpreter_instance(&instance_ctx, 1, caller_chain, &|| {
-        ready_tx.is_closed()
-    }) {
-        Ok(v) => v,
-        Err(init_error) => {
-            let _ = ready_tx.send(Err(anyhow!("{init_error}")));
-            return Err(init_error);
-        }
-    };
+    let mut state =
+        match instantiate_interpreter_instance(&instance_ctx, 1, caller_chain, cancelled) {
+            Ok(v) => v,
+            Err(init_error) => {
+                let _ = ready_tx.send(Err(anyhow!("{init_error}")));
+                return Err(init_error);
+            }
+        };
     let mut scratch = CallScratch::default();
 
     let _ = ready_tx.send(Ok(()));

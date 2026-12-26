@@ -108,6 +108,36 @@ local function close_from_callback(case)
     wasm.unregister_callback('command-handler')
 end
 
+local function reload_interpreter()
+    local component = fio.pathjoin(dir, '..', 'guests', 'python', 'interpreter', 'adder.wasm')
+    local old = wasm.load(component, {interpreter = true})
+    assert(wasm.interpreter_exec(old, [[
+from twr_python_sdk import tarantool as box
+def invoke():
+    with box.lua_callback('reenter') as callback:
+        return callback('x')
+]]))
+    local entered, proceed, done = fiber.channel(1), fiber.channel(1), fiber.channel(2)
+    local replacement
+    wasm.register_callback('reenter', function()
+        entered:put(true)
+        assert(proceed:get(10))
+        return wasm.interpreter_exec(replacement, 'x = 42')
+    end)
+    fiber.create(function() done:put({pcall(wasm.interpreter_call, old, 'invoke')}) end)
+    assert(entered:get(5))
+    -- The old worker is still in the callback when its path becomes reusable.
+    fiber.create(function() done:put({pcall(wasm.drop, old)}) end)
+    replacement = wasm.load(component, {interpreter = true})
+    proceed:put(true)
+    for _ = 1, 2 do
+        local result = assert(done:get(5), 'reload blocked on the old interpreter')
+        assert(result[1] and result[2], tostring(result[2]))
+    end
+    assert(wasm.drop(replacement))
+    wasm.unregister_callback('reenter')
+end
+
 local function drop_interpreter()
     local component = fio.pathjoin(callbacks, 'python', 'adder.wasm')
     local module = wasm.load(component, {interpreter = true})
@@ -417,7 +447,85 @@ local function cancel_cpu()
     assert(wasm.drop(module))
 end
 
-if arg[1] == 'cancel_cpu' then
+local function cancel_initialization()
+    local component = fio.pathjoin(dir, 'lualib', 'wasm_component_test', 'cancel_run_test', 'start.wasm')
+    local module = wasm.load(component)
+    for _, start in ipairs({
+        function() return wasm.open_session(module) end,
+        function() return wasm.bind(module) end,
+        function() return wasm.load(component, {interpreter = true}) end,
+    }) do
+        local before = wasm.stats().memory.current_bytes
+        local done = fiber.channel(1)
+        local worker = fiber.create(function() done:put({pcall(start)}) end)
+        -- The start function spins forever after allocating linear memory.
+        while wasm.stats().memory.current_bytes == before do fiber.sleep(0.001) end
+        worker:cancel()
+        local ok, err = unpack(assert(done:get(5)))
+        assert(not ok and tostring(err):find('cancel', 1, true), tostring(err))
+        local deadline = fiber.clock() + 3
+        while wasm.stats().memory.current_bytes > before and fiber.clock() < deadline do
+            fiber.sleep(0.001)
+        end
+        assert(wasm.stats().memory.current_bytes == before, 'cancelled store still running')
+    end
+    assert(wasm.drop(module))
+end
+
+local function drop_during_recovery()
+    local ffi = require('ffi')
+    ffi.cdef('int mkfifo(const char *pathname, unsigned int mode);')
+    local tmp = fio.tempdir()
+    local fifo = fio.pathjoin(tmp, 'input')
+    assert(ffi.C.mkfifo(fifo, 384) == 0)
+    local component = fio.pathjoin(dir, 'lualib', 'wasm_component_test', 'resource_test', 'fuel.wasm')
+    local done = fiber.channel(1)
+    fiber.create(function()
+        done:put(wasm.load(component, {interpreter = true, stdin = fifo, max_instructions = 100}))
+    end)
+    assert(fio.open(fifo, {'O_WRONLY'})):close()
+    local module = assert(done:get(5))
+    local proxy = wasm.bind(module)
+    local first, other = proxy.mk(), proxy.mk()
+    fiber.create(function() done:put({pcall(first.drop, first)}) end)
+    while other:is_alive() do fiber.sleep(0.001) end
+    -- Recovery has no second writer. Dropping the last alias must interrupt it.
+    assert(wasm.drop(module))
+    local ok, err = unpack(assert(done:get(5)))
+    assert(not ok and tostring(err):find('error while executing at wasm', 1, true), tostring(err))
+    fio.rmtree(tmp)
+end
+
+local function stale_interpreter()
+    local component = fio.pathjoin(callbacks, 'python', 'adder.wasm')
+    local module = wasm.load(component, {interpreter = true})
+    local proxy = wasm.bind(module)
+    local session = wasm.open_session(module)
+    local entered, proceed, done = fiber.channel(1), fiber.channel(1), fiber.channel(2)
+    wasm.register_callback('hold', function()
+        entered:put(true)
+        return assert(proceed:get(5))
+    end)
+    fiber.create(function()
+        done:put({pcall(wasm.session_call, session, 'invoke', 'hold', utils.enc({}))})
+    end)
+    assert(entered:get(5))
+    fiber.create(function() done:put({pcall(wasm.drop, module)}) end)
+    assert(wasm.stats().current.interpreters == 0 and done:is_empty())
+    local ok, err = pcall(proxy.invoke, 'unused', utils.enc({}))
+    proceed:put(true)
+    assert(not ok and tostring(err):find('worker is no longer available', 1, true), tostring(err))
+    for _ = 1, 2 do assert(assert(done:get(5))[1]) end
+    wasm.unregister_callback('hold')
+end
+
+if arg[1] == 'stale_interpreter' then
+    stale_interpreter()
+elseif arg[1] == 'drop_during_recovery' then
+    drop_during_recovery()
+elseif arg[1] == 'cancel_initialization' then
+    cancel_initialization()
+elseif arg[1] == 'cancel_cpu' then
     cancel_cpu()
 elseif arg[1] == 'join_from_callback' then
     join_from_callback()
@@ -437,6 +545,8 @@ elseif arg[1] == 'cancel_startup' then
     cancel_startup()
 elseif arg[1] == 'close_session' or arg[1] == 'drop' then
     close_from_callback(arg[1])
+elseif arg[1] == 'reload_interpreter' then
+    reload_interpreter()
 elseif arg[1] == 'drop_interpreter' then
     drop_interpreter()
 elseif arg[1] == 'drop_during_open' then
