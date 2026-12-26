@@ -8,14 +8,14 @@ use tarantool::index::{Index as TarantoolIndex, IndexId};
 use tarantool::space::{Space as TarantoolSpace, SpaceId};
 use tarantool::tuple::{RawBytes, Tuple as TarantoolTuple};
 
-use crate::bindings::error::{handle_tarantool_error, map_tarantool_error};
+use crate::bindings::error::map_tarantool_error;
 
 pub(super) fn lookup_result<T>(found: Option<T>) -> Result<Option<T>, BoxError> {
     match found {
         Some(value) => Ok(Some(value)),
         None => match tarantool::error::BoxError::maybe_last() {
             Ok(()) => Ok(None),
-            Err(_) => Err(handle_tarantool_error()),
+            Err(err) => Err(BoxError::from(&err)),
         },
     }
 }

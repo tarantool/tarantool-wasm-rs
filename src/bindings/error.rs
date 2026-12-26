@@ -6,45 +6,38 @@ use crate::runtime::tarantool_wasm::SyncWasmStates;
 use tarantool::error::{self as tnt_error, TarantoolErrorCode};
 use tarantool::util::into_cstring_lossy;
 
+impl From<&tnt_error::BoxError> for BoxError {
+    fn from(err: &tnt_error::BoxError) -> Self {
+        Self {
+            code: err.error_code(),
+            message: err.message().to_owned(),
+            error_type: err.error_type().to_owned(),
+            file: err.file().map(str::to_owned),
+            line: err.line(),
+        }
+    }
+}
+
 pub fn handle_tarantool_error() -> BoxError {
     debug_assert_tx_thread();
-    let err = tarantool::error::BoxError::last();
-
-    let mut boxed = BoxError::new(err.error_code(), err.message());
-
-    if let Some(line) = err.line() {
-        boxed = boxed.with_line(line);
-    }
-
-    if let Some(file) = err.file() {
-        boxed = boxed.with_file(file);
-    }
-
-    boxed
+    BoxError::from(&tnt_error::BoxError::last())
 }
 
 pub fn map_tarantool_error(err: tnt_error::Error) -> BoxError {
     match err {
-        tnt_error::Error::Tarantool(_) => handle_tarantool_error(),
+        tnt_error::Error::Tarantool(err) => BoxError::from(&err),
         other => BoxError::new(TarantoolErrorCode::Unknown as u32, other.to_string()),
     }
 }
 
 impl BoxError {
     pub fn new(code: u32, message: impl Into<String>) -> Self {
-        let msg: String = message.into();
-        let tmp = tarantool::error::BoxError::new(code, &msg);
-        let error_type = tmp.error_type().to_string();
-
-        let file = None;
-        let line = None;
-
         Self {
             code,
-            message: msg,
-            error_type,
-            file,
-            line,
+            message: message.into(),
+            error_type: "Unknown".into(),
+            file: None,
+            line: None,
         }
     }
 
@@ -108,19 +101,10 @@ impl error::Host for SyncWasmStates {
         self.executor()
             .execute(|| {
                 debug_assert_tx_thread();
-                match tarantool::error::BoxError::maybe_last() {
-                    Err(err) => {
-                        let mut boxed = BoxError::new(err.error_code(), err.message());
-                        if let Some(line) = err.line() {
-                            boxed = boxed.with_line(line);
-                        }
-                        if let Some(file) = err.file() {
-                            boxed = boxed.with_file(file);
-                        }
-                        Some(boxed)
-                    }
-                    Ok(_) => None,
-                }
+                tnt_error::BoxError::maybe_last()
+                    .err()
+                    .as_ref()
+                    .map(BoxError::from)
             })
             .await
     }

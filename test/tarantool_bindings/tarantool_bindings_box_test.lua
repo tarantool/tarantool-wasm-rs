@@ -188,6 +188,7 @@ g.test_box_ops_negative = function(cg)
         res[2].message,
         "Space '9999' does not exist"
     )
+    t.assert_equals(res[2]["error-type"], "ClientError")
 
     -- t-update with nonexistent index
     res = wasm.call(cg.m, "t-update", fake_index, enc({1}), ops)

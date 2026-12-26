@@ -61,6 +61,8 @@ Index iterators now report read errors instead of silently ending a scan.
 
 `box-tuple.new` returns a Tarantool error if tuple creation fails.
 
+Guests now receive the original Tarantool error type in `error-type`.
+
 ### Performance
 
 Wasmtime engines initialize on demand. Stateless workers start in
