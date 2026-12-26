@@ -25,6 +25,17 @@ pub(super) fn take_detached_session_workers() -> Vec<DetachedSessionWorker> {
 }
 
 impl WasmSession {
+    pub(super) fn check_close(&self, chain: &[ThreadId], handle: &str) -> Result<()> {
+        if !chain.is_empty() {
+            reentrancy::check_target(
+                chain,
+                self.worker_thread_id()?,
+                &format!("session `{handle}`"),
+            )?;
+        }
+        Ok(())
+    }
+
     fn worker_thread_id(&self) -> Result<ThreadId> {
         self.join_handle
             .lock()
@@ -79,7 +90,9 @@ pub(super) fn close_session_impl(session_handle: &str, session: Arc<WasmSession>
         close_rx.recv()?;
     }
 
-    if let Some(handle) = session.join_handle.lock().unwrap().take() {
+    // Release the mutex before the join yields TX.
+    let handle = session.join_handle.lock().unwrap().take();
+    if let Some(handle) = handle {
         join_handle_via_coio(handle)
             .map_err(|err| anyhow!("session `{session_handle}` worker failed: {err}"))?;
     }
@@ -139,7 +152,16 @@ pub fn tt_wasm_open_session(module_uid: String, config: Option<WasmConfig>) -> R
         let _ = join_handle_via_coio(worker);
         return Err(err);
     }
-    if let Err(err) = lifecycle::ensure_running() {
+    // Waiting for startup yields TX. Keep the module registered until the
+    // session is visible to drop, using the same lock order as drop.
+    let modules = runtime_state.modules.read().unwrap();
+    let registration = lifecycle::ensure_running().and_then(|()| {
+        modules
+            .get(&module_uid)
+            .ok_or_else(|| anyhow!("module `{module_uid}` not found"))
+    });
+    if let Err(err) = registration {
+        drop(modules);
         let (done_tx, _done_rx) = worker_result_channel();
         let _ = cmd_tx.send(SessionCommand::Close(done_tx));
         let _ = join_handle_via_coio(worker);
@@ -370,12 +392,17 @@ pub fn tt_wasm_session_drop_resource_detached(session_handle: &str, id: u64) {
 /// Close a long-lived session and release its worker thread and instance.
 pub fn tt_wasm_close_session(session_handle: String) -> Result<()> {
     lifecycle::ensure_running()?;
-    let session = runtime_state
-        .sessions
-        .write()
-        .unwrap()
-        .remove(&session_handle)
-        .ok_or_else(|| anyhow!("session `{session_handle}` not found"))?;
+    let chain = current_call_chain();
+    let session = {
+        let mut sessions = runtime_state.sessions.write().unwrap();
+        let std::collections::hash_map::Entry::Occupied(entry) =
+            sessions.entry(session_handle.clone())
+        else {
+            return Err(anyhow!("session `{session_handle}` not found"));
+        };
+        entry.get().check_close(&chain, &session_handle)?;
+        entry.remove()
+    };
 
     close_session_impl(&session_handle, session)
 }

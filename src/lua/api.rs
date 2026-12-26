@@ -286,7 +286,7 @@ fn stats(lua: &Lua, _: ()) -> LuaResult<LuaTable> {
 /// The first argument is a path to the component binary. The optional second
 /// argument is a table with configuration options understood by
 /// [`crate::runtime::tarantool_wasm::WasmConfig`].
-fn load(lua: &Lua, args: LuaMultiValue) -> LuaResult<String> {
+fn load(lua: &Lua, args: LuaMultiValue) -> LuaResult<Option<String>> {
     let mut iter = args.into_iter();
     let path = parse_required_string(iter.next(), "expected path as string")?;
 
@@ -299,6 +299,24 @@ fn load(lua: &Lua, args: LuaMultiValue) -> LuaResult<String> {
     };
 
     tt_wasm_load_module(path, cfg).map_err(LuaError::runtime)
+}
+
+fn create_load_function(lua: &Lua) -> LuaResult<LuaFunction> {
+    // Wait outside mlua's callback so the first loader can restore its Lua state.
+    lua.load(
+        r#"
+        local load = ...
+        local fiber = require('fiber')
+        return function(...)
+            while true do
+                local uid = load(...)
+                if uid then return uid end
+                fiber.sleep(0.001)
+            end
+        end
+        "#,
+    )
+    .call(lua.create_function(load)?)
 }
 
 /// Precompile a component for faster subsequent loads.
@@ -1054,7 +1072,7 @@ pub(crate) fn create_module(lua: &Lua) -> LuaResult<LuaTable> {
         serialized_interpreter_exec.clone(),
         serialized_interpreter_call.clone(),
     )?;
-    module.set("load", lua.create_function(load)?)?;
+    module.set("load", create_load_function(lua)?)?;
     module.set("stats", lua.create_function(stats)?)?;
     module.set("precompile", lua.create_function(precompile)?)?;
     module.set("run", lua.create_function(run)?)?;

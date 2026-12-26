@@ -10,6 +10,11 @@ case named `none`.
 
 ### Fixes
 
+Concurrent loads of the same interpreter share one instance.
+
+`wasm.drop` no longer leaks sessions opened concurrently or hangs when
+another fiber calls a saved interpreter proxy.
+
 On argument errors, `wasm.session_batch` consumes only resources already
 transferred to the guest.
 

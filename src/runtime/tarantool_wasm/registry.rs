@@ -3,6 +3,7 @@ mod cache;
 use super::pipe::PipeRegistryEntry;
 use super::*;
 use cache::{ComponentCache, ComponentKey};
+use std::cell::Cell;
 
 #[derive(Clone)]
 pub(super) struct LoadedModule {
@@ -218,9 +219,24 @@ pub fn tt_wasm_stats() -> RuntimeStats {
     }
 }
 
+// Two yielding mlua callbacks can resume out of order and return values to
+// the wrong Lua stack, even for distinct paths. Only serialize cold starts.
+// TX fibers retry from Lua so the registry stays available during startup.
+thread_local! {
+    static STARTING_INTERPRETER: Cell<Option<ThreadId>> = const { Cell::new(None) };
+}
+
+struct InterpreterStartup;
+
+impl Drop for InterpreterStartup {
+    fn drop(&mut self) {
+        STARTING_INTERPRETER.set(None);
+    }
+}
+
 /// Load a WebAssembly component from disk and register it in the runtime,
-/// returning a unique module identifier.
-pub fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<String> {
+/// returning a unique module identifier or None to retry after a concurrent startup.
+pub fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Option<String>> {
     lifecycle::ensure_running()?;
     let use_fuel = config.max_instructions.is_some();
     let canonical_path = PathBuf::from(&path)
@@ -231,16 +247,26 @@ pub fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<String> {
         let path_key = canonical_path.to_string_lossy().to_string();
 
         let entry = {
-            let mut registry = runtime_state.shared_interpreters.write().unwrap();
-            if let Some(existing) = registry.get(&path_key) {
+            debug_assert_tx_thread();
+            let existing = runtime_state
+                .shared_interpreters
+                .read()
+                .unwrap()
+                .get(&path_key)
+                .cloned();
+            if let Some(existing) = existing {
                 if existing.config != config {
                     return Err(anyhow!(
                         "interpreter `{path_key}` already loaded with a different config"
                     ));
                 }
                 existing.refcount.fetch_add(1, Ordering::Relaxed);
-                Arc::clone(existing)
+                existing
             } else {
+                if let Some(worker) = STARTING_INTERPRETER.get() {
+                    ensure_target_not_active(worker, "interpreter startup")?;
+                    return Ok(None);
+                }
                 let prepared = load_component(&canonical_path, use_fuel, config.precompiled)?;
                 let component = prepared.component;
                 let instance_pre = prepared.instance_pre;
@@ -274,6 +300,8 @@ pub fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<String> {
                     }
                 })?;
 
+                STARTING_INTERPRETER.set(Some(worker.thread().id()));
+                let _startup = InterpreterStartup;
                 if let Err(err) = ready_rx.recv() {
                     let _ = join_handle_via_coio(worker);
                     return Err(err);
@@ -296,7 +324,11 @@ pub fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<String> {
                     join_handle: Mutex::new(Some(worker)),
                     refcount: AtomicU64::new(1),
                 });
-                registry.insert(path_key.clone(), Arc::clone(&created));
+                runtime_state
+                    .shared_interpreters
+                    .write()
+                    .unwrap()
+                    .insert(path_key.clone(), Arc::clone(&created));
                 created
             }
         };
@@ -332,18 +364,38 @@ pub fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<String> {
         .write()
         .unwrap()
         .insert(uid.clone(), loaded);
-    Ok(uid)
+    Ok(Some(uid))
 }
 
 /// Drop a previously loaded module, freeing associated resources.
 pub fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
     lifecycle::ensure_running()?;
+    let chain = current_call_chain();
     let mode = {
         let mut modules = runtime_state.modules.write().unwrap();
-        let loaded = modules
-            .remove(&module_uid)
-            .ok_or_else(|| anyhow::anyhow!("module `{module_uid}` not found"))?;
-        loaded.mode
+        let std::collections::hash_map::Entry::Occupied(module) = modules.entry(module_uid.clone())
+        else {
+            return Err(anyhow!("module `{module_uid}` not found"));
+        };
+        // Check every worker before removing anything. A worker waiting for
+        // this callback cannot process Close until the callback returns.
+        if !chain.is_empty() {
+            for (handle, session) in runtime_state.sessions.read().unwrap().iter() {
+                if session.module_uid == module_uid {
+                    session.check_close(&chain, handle)?;
+                }
+            }
+            if let ModuleMode::Interpreter(entry) = &module.get().mode {
+                if entry.refcount.load(Ordering::Relaxed) == 1 {
+                    reentrancy::check_target(
+                        &chain,
+                        entry.worker_thread_id()?,
+                        &format!("interpreter `{}`", entry.path_key),
+                    )?;
+                }
+            }
+        }
+        module.remove().mode
     };
 
     let mut sessions_to_close = Vec::new();
@@ -359,10 +411,9 @@ pub fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
         });
     }
 
-    for (session_handle, session) in sessions_to_close {
-        close_session_impl(&session_handle, session)?;
-    }
-
+    // Release the reference before any close can yield and change which
+    // module owns the last reference to the interpreter.
+    let mut interpreter_to_close = None;
     if let ModuleMode::Interpreter(entry) = mode {
         let previous = entry.refcount.fetch_sub(1, Ordering::Relaxed);
         if previous == 0 {
@@ -385,11 +436,20 @@ pub fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
                     registry.remove(&entry.path_key);
                 }
             }
-            close_interpreter_impl(&path_key, entry)?;
+            interpreter_to_close = Some((path_key, entry));
         }
     }
 
-    Ok(())
+    // All these workers are already unregistered. Close every one even if
+    // an earlier close failed, and report the first error to the caller.
+    let mut result = Ok(());
+    for (session_handle, session) in sessions_to_close {
+        result = result.and(close_session_impl(&session_handle, session));
+    }
+    if let Some((path_key, entry)) = interpreter_to_close {
+        result = result.and(close_interpreter_impl(&path_key, entry));
+    }
+    result
 }
 
 #[derive(Debug, serde::Serialize)]
