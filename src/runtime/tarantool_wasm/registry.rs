@@ -324,10 +324,6 @@ pub async fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
     let chain = current_call_chain();
     let mode = {
         let mut modules = runtime_state.modules.write().unwrap();
-        let std::collections::hash_map::Entry::Occupied(module) = modules.entry(module_uid.clone())
-        else {
-            return Err(anyhow!("module `{module_uid}` not found"));
-        };
         // Check every worker before removing anything. A worker waiting for
         // this callback cannot process Close until the callback returns.
         if !chain.is_empty() {
@@ -336,7 +332,7 @@ pub async fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
                     session.check_wait(&chain, handle)?;
                 }
             }
-            if let LoadedModule::Interpreter(entry) = module.get() {
+            if let Some(LoadedModule::Interpreter(entry)) = modules.get(&module_uid) {
                 if entry.refcount.load(Ordering::Relaxed) == 1 {
                     reentrancy::check_target(
                         &chain,
@@ -346,21 +342,17 @@ pub async fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
                 }
             }
         }
-        module.remove()
+        modules
+            .remove(&module_uid)
+            .ok_or_else(|| anyhow!("module `{module_uid}` not found"))?
     };
 
-    let mut sessions_to_close = Vec::new();
-    {
-        let mut sessions = runtime_state.sessions.write().unwrap();
-        sessions.retain(|session_handle, session| {
-            if session.module_uid == module_uid {
-                sessions_to_close.push((session_handle.clone(), Arc::clone(session)));
-                false
-            } else {
-                true
-            }
-        });
-    }
+    let sessions_to_close: Vec<_> = runtime_state
+        .sessions
+        .write()
+        .unwrap()
+        .extract_if(|_, session| session.module_uid == module_uid)
+        .collect();
 
     // Release the reference before any close can yield and change which
     // module owns the last reference to the interpreter.

@@ -9,6 +9,9 @@ thread_local! {
 
 pub(super) fn current_call_chain() -> CallChain {
     debug_assert_tx_thread();
+    if !tx_host_call_active() {
+        return Vec::new();
+    }
     let fiber_id = fiber::id();
     ACTIVE_CALL_CHAINS.with_borrow(|active| active.get(&fiber_id).cloned().unwrap_or_default())
 }
