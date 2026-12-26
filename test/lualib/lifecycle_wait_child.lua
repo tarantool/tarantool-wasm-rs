@@ -323,6 +323,48 @@ local function load_config_snapshot()
     assert(wasm.drop(b[2]))
 end
 
+local function cancel_stateless()
+    local module = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
+    local run = 'wasi:cli/run@0.2.12::run'
+    -- An empty batch starts the pool without invoking the guest.
+    local before = wasm.stats().runtime_setup.count
+    wasm.batch(module, {})
+    local count = wasm.stats().runtime_setup.count - before
+    assert(count > 0)
+    local entered, proceed = fiber.channel(count), fiber.channel(count)
+    local done = fiber.channel(count + 2)
+    local calls = 0
+    wasm.register_callback('command-handler', function()
+        calls = calls + 1
+        if calls <= count then
+            entered:put(true)
+            assert(proceed:get(5))
+        end
+        return true
+    end)
+    local workers = {}
+    local function start(fn, args)
+        table.insert(workers, fiber.create(function()
+            done:put({pcall(fn, module, args)})
+        end))
+    end
+    for _ = 1, count do start(wasm.batch, {{run}, {run}}) end
+    for _ = 1, count do assert(entered:get(5)) end
+    start(wasm.call, run)
+    start(wasm.batch, {{run}})
+    for _, worker in ipairs(workers) do worker:cancel() end
+    for _ = 1, #workers do
+        local ok, err = unpack(assert(done:get(5)))
+        assert(not ok and tostring(err):find('cancel', 1, true), tostring(err))
+    end
+    for _ = 1, count do proceed:put(true) end
+    -- Round-robin dispatch puts a barrier behind each worker's cancelled jobs.
+    for _ = 1, count do wasm.batch(module, {}) end
+    assert(calls == count, ('expected %d callbacks, got %d'):format(count, calls))
+    wasm.unregister_callback('command-handler')
+    assert(wasm.drop(module))
+end
+
 local function cancel_startup()
     local module = wasm.load(path)
     for _, start in ipairs({
@@ -354,6 +396,8 @@ elseif arg[1] == 'mixed_startup' then
     mixed_startup()
 elseif arg[1] == 'load_config_snapshot' then
     load_config_snapshot()
+elseif arg[1] == 'cancel_stateless' then
+    cancel_stateless()
 elseif arg[1] == 'cancel_startup' then
     cancel_startup()
 elseif arg[1] == 'close_session' or arg[1] == 'drop' then

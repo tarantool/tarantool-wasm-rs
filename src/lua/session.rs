@@ -67,7 +67,7 @@ pub(super) async fn instance_call(
         .recv()
         .await
         .map_err(mlua::Error::external)?;
-    mark_consumed(&used, &result.consumed);
+    mark_consumed(&used, &result);
     let value = result.value.map_err(mlua::Error::external)?;
     from_rmpv_with_instance(lua, &value, &instance)
 }
@@ -94,8 +94,8 @@ async fn session_batch(lua: Lua, args: LuaMultiValue) -> LuaResult<LuaTable> {
         .recv()
         .await
         .map_err(mlua::Error::external)?;
-    mark_consumed(&used, &batch.consumed);
-    let results = batch.values.map_err(mlua::Error::external)?;
+    mark_consumed(&used, &batch);
+    let results = batch.value.map_err(mlua::Error::external)?;
     let table = lua.create_table_with_capacity(results.len(), 0)?;
     for (index, result) in results.into_iter().enumerate() {
         let value = from_rmpv_with_instance(&lua, &result, &instance)?;

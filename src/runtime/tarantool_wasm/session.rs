@@ -7,7 +7,7 @@ pub(super) enum SessionCommand {
     Call(CallJob, WorkerResultSender<SessionCallResult>),
     Batch(Vec<CallJob>, WorkerResultSender<SessionBatchResult>),
     DropResource(u64, Option<WorkerResultSender<bool>>),
-    Close(WorkerResultSender<()>),
+    Close,
 }
 
 pub(super) struct WasmSession {
@@ -20,8 +20,21 @@ type DetachedSessionWorker = (String, JoinHandle<Result<()>>);
 
 static DETACHED_SESSION_WORKERS: Mutex<Vec<DetachedSessionWorker>> = Mutex::new(Vec::new());
 
-pub(super) fn take_detached_session_workers() -> Vec<DetachedSessionWorker> {
-    std::mem::take(&mut *DETACHED_SESSION_WORKERS.lock().unwrap())
+// GC has no caller to receive a close error. Report it the same way whether
+// the next GC cycle or runtime shutdown joins the worker.
+fn join_detached_workers(workers: Vec<DetachedSessionWorker>) {
+    for (name, handle) in workers {
+        match handle.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tarantool::say_warn!("detached session `{name}` failed: {err}"),
+            Err(_) => tarantool::say_warn!("detached session `{name}` panicked"),
+        }
+    }
+}
+
+pub(super) fn join_all_detached_workers() {
+    let workers = std::mem::take(&mut *DETACHED_SESSION_WORKERS.lock().unwrap());
+    join_detached_workers(workers);
 }
 
 impl WasmSession {
@@ -73,19 +86,10 @@ pub(super) async fn close_session_impl(
     session_handle: &str,
     session: Arc<WasmSession>,
 ) -> Result<()> {
-    let (close_tx, close_rx) = worker_result_channel();
-    if session.cmd_tx.send(SessionCommand::Close(close_tx)).is_ok() {
-        close_rx.recv().await?;
-    }
-
-    // Release the mutex before the join yields TX.
-    let handle = session.join_handle.lock().unwrap().take();
-    if let Some(handle) = handle {
-        join_worker(handle)
-            .await
-            .map_err(|err| anyhow!("session `{session_handle}` worker failed: {err}"))?;
-    }
-    Ok(())
+    let _ = session.cmd_tx.send(SessionCommand::Close);
+    execution::join_closing_worker(&session.join_handle)
+        .await
+        .map_err(|err| anyhow!("session `{session_handle}` worker failed: {err}"))
 }
 
 pub async fn tt_wasm_open_session(
@@ -93,30 +97,11 @@ pub async fn tt_wasm_open_session(
     config: Option<WasmConfig>,
 ) -> Result<String> {
     lifecycle::ensure_running()?;
-    let loaded = runtime_state
-        .modules
-        .read()
-        .unwrap()
-        .get(&module_uid)
-        .ok_or_else(|| anyhow::anyhow!("module `{}` not found", module_uid))?
-        .clone();
+    let execution = ModuleExecution::get(&module_uid, config)?;
+    open_session(module_uid, execution).await
+}
 
-    let mut cfg = loaded.config;
-    if let Some(over) = config {
-        cfg = over;
-    }
-    if cfg.max_instructions.is_some() && !loaded.fuel {
-        return Err(anyhow::anyhow!(
-            "module `{}` was loaded without fuel support",
-            module_uid
-        ));
-    }
-
-    let component = loaded.component;
-    let instance_pre = loaded.instance_pre;
-    let fuel = loaded.fuel;
-    let export_cache = loaded.export_cache;
-
+async fn open_session(module_uid: String, execution: ModuleExecution) -> Result<String> {
     let (cmd_tx, cmd_rx) = std_mpsc::channel();
     let (ready_tx, ready_rx) = worker_result_channel();
     let startup = WorkerStartup {
@@ -126,18 +111,7 @@ pub async fn tt_wasm_open_session(
 
     let module_uid_for_thread = module_uid.clone();
     let worker = spawn_tt_thread("wasm-session".to_string(), move || {
-        worker::run_session_worker(
-            module_uid_for_thread,
-            PreparedComponent {
-                component,
-                instance_pre,
-            },
-            cfg,
-            fuel,
-            export_cache,
-            startup,
-            cmd_rx,
-        )
+        worker::run_session_worker(module_uid_for_thread, execution, startup, cmd_rx)
     })?;
 
     if let Err(err) = ready_rx.wait_for_startup().await {
@@ -175,27 +149,18 @@ pub async fn tt_wasm_open_session(
             }
         }
     };
-    let (done_tx, _done_rx) = worker_result_channel();
-    let _ = cmd_tx.send(SessionCommand::Close(done_tx));
+    let _ = cmd_tx.send(SessionCommand::Close);
     let _ = join_worker(worker).await;
     Err(error)
 }
 
 pub(crate) async fn tt_wasm_bind_instance(module_uid: String) -> Result<WasmInstanceTarget> {
     lifecycle::ensure_running()?;
-    let mode = runtime_state
-        .modules
-        .read()
-        .unwrap()
-        .get(&module_uid)
-        .ok_or_else(|| anyhow!("module `{module_uid}` not found"))?
-        .mode
-        .clone();
-    match mode {
-        ModuleMode::Regular => Ok(WasmInstanceTarget::Session(
-            tt_wasm_open_session(module_uid, None).await?,
+    match LoadedModule::get(&module_uid)? {
+        LoadedModule::Regular(execution) => Ok(WasmInstanceTarget::Session(
+            open_session(module_uid, execution).await?,
         )),
-        ModuleMode::Interpreter(entry) => Ok(WasmInstanceTarget::Interpreter(entry)),
+        LoadedModule::Interpreter(entry) => Ok(WasmInstanceTarget::Interpreter(entry)),
     }
 }
 
@@ -324,20 +289,17 @@ pub fn tt_wasm_close_session_detached(session_handle: &str) {
         .unwrap()
         .remove(session_handle);
     if let Some(session) = session {
-        let (done_tx, _done_rx) = worker_result_channel();
-        let _ = session.cmd_tx.send(SessionCommand::Close(done_tx));
-        if let Some(handle) = session.join_handle.lock().unwrap().take() {
-            let mut workers = DETACHED_SESSION_WORKERS.lock().unwrap();
-            let mut pending = Vec::with_capacity(workers.len() + 1);
-            for worker in workers.drain(..) {
-                if worker.1.is_finished() {
-                    let _ = worker.1.join();
-                } else {
-                    pending.push(worker);
-                }
-            }
-            pending.push((session_handle.to_string(), handle));
-            *workers = pending;
+        let _ = session.cmd_tx.send(SessionCommand::Close);
+        let handle = session.join_handle.lock().unwrap().take();
+        if let Some(handle) = handle {
+            let finished = {
+                let mut workers = DETACHED_SESSION_WORKERS.lock().unwrap();
+                workers.push((session_handle.to_string(), handle));
+                workers
+                    .extract_if(.., |(_, handle)| handle.is_finished())
+                    .collect()
+            };
+            join_detached_workers(finished);
         }
     }
 }

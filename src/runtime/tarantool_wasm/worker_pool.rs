@@ -13,7 +13,7 @@ use tokio::runtime::Runtime;
 
 use crate::runtime::signal_stack::install_signal_stack;
 
-use super::{registry::LoadedModule, *};
+use super::*;
 
 const MIN_STATELESS_WORKERS: usize = 2;
 const MAX_STATELESS_WORKERS: usize = 32;
@@ -34,42 +34,15 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
-pub(super) struct StatelessExecution {
-    engine: Engine,
-    component: Component,
-    instance_pre: InstancePre<SyncWasmStates>,
-    config: WasmConfig,
-    fuel: bool,
-    export_cache: Arc<ExportCache>,
-}
-
-impl StatelessExecution {
-    pub(super) fn new(loaded: LoadedModule) -> Self {
-        let engine = if loaded.fuel {
-            runtime_state.fuel_engine.clone()
-        } else {
-            runtime_state.engine.clone()
-        };
-        Self {
-            engine,
-            component: loaded.component,
-            instance_pre: loaded.instance_pre,
-            config: loaded.config,
-            fuel: loaded.fuel,
-            export_cache: loaded.export_cache,
-        }
-    }
-}
-
 enum StatelessCommand {
     Call {
-        execution: StatelessExecution,
+        execution: ModuleExecution,
         job: CallJob,
         result_tx: WorkerResultSender<RmpvValue>,
         submitted_at: std::time::Instant,
     },
     Batch {
-        execution: StatelessExecution,
+        execution: ModuleExecution,
         jobs: Vec<CallJob>,
         result_tx: WorkerResultSender<Vec<RmpvValue>>,
         submitted_at: std::time::Instant,
@@ -148,7 +121,7 @@ impl StatelessWorkerPool {
 
     pub(super) fn submit_call(
         &mut self,
-        execution: StatelessExecution,
+        execution: ModuleExecution,
         job: CallJob,
         result_tx: WorkerResultSender<RmpvValue>,
     ) -> Result<()> {
@@ -166,7 +139,7 @@ impl StatelessWorkerPool {
 
     pub(super) fn submit_batch(
         &mut self,
-        execution: StatelessExecution,
+        execution: ModuleExecution,
         jobs: Vec<CallJob>,
         call_chain: &[ThreadId],
         result_tx: WorkerResultSender<Vec<RmpvValue>>,
@@ -234,9 +207,9 @@ fn run_worker(
             } => {
                 metrics::observe_worker_start(submitted_at.elapsed());
                 let (result, panicked) = catch_job_panic(|| {
-                    execute_stateless_call(&runtime, execution, job, &mut scratch, &|| {
-                        result_tx.is_closed()
-                    })
+                    runtime.block_on(
+                        execution.execute_stateless(&job, &mut scratch, &|| result_tx.is_closed()),
+                    )
                 });
                 let _ = result_tx.send(result);
                 panicked
@@ -249,8 +222,17 @@ fn run_worker(
             } => {
                 metrics::observe_worker_start(submitted_at.elapsed());
                 let (result, panicked) = catch_job_panic(|| {
-                    execute_stateless_batch(&runtime, execution, jobs, &mut scratch, &|| {
-                        result_tx.is_closed()
+                    runtime.block_on(async {
+                        let cancelled = || result_tx.is_closed();
+                        let mut results = Vec::with_capacity(jobs.len());
+                        for job in jobs {
+                            results.push(
+                                execution
+                                    .execute_stateless(&job, &mut scratch, &cancelled)
+                                    .await?,
+                            );
+                        }
+                        Ok(results)
                     })
                 });
                 let _ = result_tx.send(result);
@@ -324,70 +306,6 @@ fn build_worker_runtime() -> Result<Runtime> {
         .context("failed to build stateless WASM worker runtime");
     metrics::observe_runtime_setup(started.elapsed());
     runtime
-}
-
-fn execute_stateless_call(
-    runtime: &Runtime,
-    execution: StatelessExecution,
-    job: CallJob,
-    scratch: &mut CallScratch,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<RmpvValue> {
-    let StatelessExecution {
-        engine,
-        component,
-        instance_pre,
-        config,
-        fuel,
-        export_cache,
-    } = execution;
-    runtime.block_on(async move {
-        let mut store = init_store(&engine, &config, fuel, store::StoreIo::Files(cancelled))?;
-        execute_call_job(
-            &mut store,
-            &instance_pre,
-            &component,
-            export_cache.as_ref(),
-            &job,
-            scratch,
-        )
-        .await
-    })
-}
-
-fn execute_stateless_batch(
-    runtime: &Runtime,
-    execution: StatelessExecution,
-    jobs: Vec<CallJob>,
-    scratch: &mut CallScratch,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<Vec<RmpvValue>> {
-    let StatelessExecution {
-        engine,
-        component,
-        instance_pre,
-        config,
-        fuel,
-        export_cache,
-    } = execution;
-    runtime.block_on(async move {
-        let mut results = Vec::with_capacity(jobs.len());
-        for job in jobs {
-            let mut store = init_store(&engine, &config, fuel, store::StoreIo::Files(cancelled))?;
-            results.push(
-                execute_call_job(
-                    &mut store,
-                    &instance_pre,
-                    &component,
-                    export_cache.as_ref(),
-                    &job,
-                    scratch,
-                )
-                .await?,
-            );
-        }
-        Ok(results)
-    })
 }
 
 fn catch_job_panic<T>(f: impl FnOnce() -> Result<T>) -> (Result<T>, bool) {

@@ -165,6 +165,18 @@ pub(super) async fn join_worker(handle: JoinHandle<Result<()>>) -> Result<()> {
         .unwrap_or_else(|_| Err(anyhow!("thread panicked")))
 }
 
+pub(super) async fn join_closing_worker(
+    slot: &Mutex<Option<JoinHandle<Result<()>>>>,
+) -> Result<()> {
+    // Saved proxies check the worker ID while the join yields TX.
+    let handle = slot.lock().unwrap().take();
+    let Some(handle) = handle else { return Ok(()) };
+    let started = std::time::Instant::now();
+    let result = join_worker(handle).await;
+    metrics::observe_worker_wait(started.elapsed());
+    result
+}
+
 // If the starting fiber is cancelled after the worker sends its canceler
 // but before TX registers the run, the channel drops this guard.
 struct PendingRun(Option<WasmFiberCanceler>);
@@ -183,39 +195,11 @@ pub async fn tt_wasm_run_module(
     config: Option<WasmConfig>,
 ) -> Result<WasmRunHandle> {
     lifecycle::ensure_running()?;
-    let loaded = runtime_state
-        .modules
-        .read()
-        .unwrap()
-        .get(&module_uid)
-        .ok_or_else(|| anyhow::anyhow!("module `{}` not found", module_uid))?
-        .clone();
-    let instance_pre = loaded.instance_pre;
-    let mut cfg = loaded.config;
-    if let Some(over) = config {
-        cfg = over;
-    }
-    if cfg.max_instructions.is_some() && !loaded.fuel {
-        return Err(anyhow::anyhow!(
-            "module `{}` was loaded without fuel support",
-            module_uid
-        ));
-    }
-    let fuel = loaded.fuel;
+    let execution = ModuleExecution::get(&module_uid, config)?;
     let (canceler_tx, canceler_rx) = worker_result_channel();
     let handle = spawn_tt_thread("wasm".to_string(), move || {
-        let engine = if fuel {
-            &runtime_state.fuel_engine
-        } else {
-            &runtime_state.engine
-        };
-        let store = init_store(
-            engine,
-            &cfg,
-            fuel,
-            store::StoreIo::Files(&|| canceler_tx.is_closed()),
-        )?;
-        let fiber = WasmFiber::new(store, instance_pre)?;
+        let store = execution.init_store(store::StoreIo::Files(&|| canceler_tx.is_closed()))?;
+        let fiber = WasmFiber::new(store, execution.instance_pre)?;
         if canceler_tx
             .send(Ok(PendingRun(Some(fiber.canceler()))))
             .is_err()
@@ -249,27 +233,17 @@ pub async fn tt_wasm_run_module(
 
 fn submit_stateless<T>(
     module_uid: &str,
-    submit: impl FnOnce(
-        &mut StatelessWorkerPool,
-        StatelessExecution,
-        WorkerResultSender<T>,
-    ) -> Result<()>,
+    submit: impl FnOnce(&mut StatelessWorkerPool, ModuleExecution, WorkerResultSender<T>) -> Result<()>,
 ) -> Result<WorkerResultReceiver<T>> {
     lifecycle::ensure_running()?;
-    let loaded = runtime_state
-        .modules
-        .read()
-        .unwrap()
-        .get(module_uid)
-        .ok_or_else(|| anyhow!("module `{module_uid}` not found"))?
-        .clone();
+    let execution = ModuleExecution::get(module_uid, None)?;
     let (tx, rx) = worker_result_channel();
     let mut pool = runtime_state.stateless_workers.lock().unwrap();
     let pool = match pool.as_mut() {
         Some(pool) => pool,
         None => pool.insert(StatelessWorkerPool::new()?),
     };
-    submit(pool, StatelessExecution::new(loaded), tx)?;
+    submit(pool, execution, tx)?;
     Ok(rx)
 }
 
@@ -331,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn joining_a_live_worker_yields_and_preserves_its_error() {
+    fn closing_worker_releases_the_lock_before_yielding_and_preserves_its_error() {
         use std::future::Future;
         use std::task::{Context, Waker};
 
@@ -340,11 +314,13 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(5))?;
             Err(anyhow!("worker failed"))
         });
-        let mut join = std::pin::pin!(join_worker(handle));
+        let slot = Mutex::new(Some(handle));
+        let mut join = std::pin::pin!(join_closing_worker(&slot));
         assert!(join
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_pending());
+        assert!(slot.try_lock().unwrap().is_none());
         tx.send(()).unwrap();
         let rt = Builder::new_current_thread().build().unwrap();
         assert_eq!(rt.block_on(join).unwrap_err().to_string(), "worker failed");

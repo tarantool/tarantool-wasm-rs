@@ -2,10 +2,7 @@ use super::*;
 
 pub(super) fn run_session_worker(
     module_uid: String,
-    prepared: PreparedComponent,
-    config: WasmConfig,
-    with_fuel: bool,
-    export_cache: Arc<ExportCache>,
+    execution: ModuleExecution,
     startup: WorkerStartup,
     cmd_rx: std_mpsc::Receiver<SessionCommand>,
 ) -> Result<()> {
@@ -13,21 +10,9 @@ pub(super) fn run_session_worker(
         caller_chain,
         ready_tx,
     } = startup;
-    let PreparedComponent {
-        component,
-        instance_pre,
-    } = prepared;
-    let engine = if with_fuel {
-        &runtime_state.fuel_engine
-    } else {
-        &runtime_state.engine
-    };
-    let mut store = match init_store(
-        engine,
-        &config,
-        with_fuel,
-        store::StoreIo::Files(&|| ready_tx.is_closed()),
-    ) {
+    let instance_pre = &execution.instance_pre;
+    let component = instance_pre.component();
+    let mut store = match execution.init_store(store::StoreIo::Files(&|| ready_tx.is_closed())) {
         Ok(store) => store,
         Err(err) => {
             let init_error =
@@ -48,7 +33,7 @@ pub(super) fn run_session_worker(
     let instantiation_started = std::time::Instant::now();
     let instance = match rt.block_on(instantiate_with_call_chain(
         &mut store,
-        &instance_pre,
+        instance_pre,
         caller_chain,
     )) {
         Ok(instance) => instance,
@@ -60,31 +45,23 @@ pub(super) fn run_session_worker(
         }
     };
     metrics::observe_instantiation(instantiation_started.elapsed());
-    let mut resources = SessionResources::new(engine, &component, &instance, &mut store);
+    let mut resources =
+        SessionResources::new(instance_pre.engine(), component, &instance, &mut store);
     let mut scratch = CallScratch::default();
 
     let _ = ready_tx.send(Ok(()));
 
-    loop {
-        let command = match cmd_rx.recv() {
-            Ok(command) => command,
-            Err(_) => break,
-        };
+    while let Ok(command) = cmd_rx.recv() {
         match command {
             SessionCommand::Call(job, result_tx) => {
-                reset_store_fuel(&mut store, with_fuel, &config);
-                let result = rt.block_on(async {
-                    execute_session_call_job_on_instance(
-                        &mut store,
-                        &instance,
-                        &component,
-                        export_cache.as_ref(),
-                        &mut resources,
-                        &job,
-                        &mut scratch,
-                    )
-                    .await
-                });
+                execution.reset_store_fuel(&mut store);
+                let result = rt.block_on(execution.execute_session_call(
+                    &mut store,
+                    &instance,
+                    &mut resources,
+                    &job,
+                    &mut scratch,
+                ));
                 let _ = result_tx.send(Ok(result));
             }
             SessionCommand::Batch(jobs, result_tx) => {
@@ -93,12 +70,10 @@ pub(super) fn run_session_worker(
                 let values = jobs
                     .iter()
                     .map(|job| {
-                        reset_store_fuel(&mut store, with_fuel, &config);
-                        rt.block_on(execute_call_job_on_instance(
+                        execution.reset_store_fuel(&mut store);
+                        rt.block_on(execution.execute_on_instance(
                             &mut store,
                             &instance,
-                            &component,
-                            export_cache.as_ref(),
                             calls::CallMode::Session {
                                 resources: &mut resources,
                                 consumed: &mut consumed,
@@ -111,7 +86,7 @@ pub(super) fn run_session_worker(
                 if values.is_err() {
                     rt.block_on(resources.discard_outputs(&mut store, first_output));
                 }
-                let _ = result_tx.send(Ok(SessionBatchResult { values, consumed }));
+                let _ = result_tx.send(Ok(SessionBatchResult::new(values, consumed)));
             }
             SessionCommand::DropResource(id, result_tx) => {
                 let result = rt.block_on(resources.drop_resource(&mut store, id));
@@ -119,11 +94,7 @@ pub(super) fn run_session_worker(
                     let _ = result_tx.send(result);
                 }
             }
-            SessionCommand::Close(done_tx) => {
-                let result = rt.block_on(resources.drop_all(&mut store));
-                let _ = done_tx.send(result);
-                break;
-            }
+            SessionCommand::Close => return rt.block_on(resources.drop_all(&mut store)),
         }
     }
 

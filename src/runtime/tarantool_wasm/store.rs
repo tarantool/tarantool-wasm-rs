@@ -415,26 +415,27 @@ impl HasData for SyncWasmStates {
     type Data<'a> = &'a mut SyncWasmStates;
 }
 
-pub(super) fn init_store(
-    engine: &Engine,
-    config: &WasmConfig,
-    with_fuel: bool,
-    io: StoreIo<'_>,
-) -> Result<Store<SyncWasmStates>> {
-    let started = std::time::Instant::now();
-    let result = (|| {
-        let wasi_view = SyncWasmStates::new(config, io)?;
-        let mut store = Store::new(engine, wasi_view);
-        store.limiter(|state| &mut state.limits);
-        if with_fuel {
-            let limit = config.max_instructions.unwrap_or(u64::MAX);
+impl ModuleExecution {
+    pub(super) fn init_store(&self, io: StoreIo<'_>) -> Result<Store<SyncWasmStates>> {
+        let started = std::time::Instant::now();
+        let result = (|| {
+            let wasi_view = SyncWasmStates::new(&self.config, io)?;
+            let mut store = Store::new(self.instance_pre.engine(), wasi_view);
+            store.limiter(|state| &mut state.limits);
+            self.reset_store_fuel(&mut store);
+            crate::runtime::wasm_fiber::configure_epoch_deadline(&mut store, None);
+            Ok(store)
+        })();
+        metrics::observe_store_setup(started.elapsed());
+        result
+    }
+
+    pub(super) fn reset_store_fuel(&self, store: &mut Store<SyncWasmStates>) {
+        if self.fuel {
+            let limit = self.config.max_instructions.unwrap_or(u64::MAX);
             let _ = store.set_fuel(limit);
         }
-        crate::runtime::wasm_fiber::configure_epoch_deadline(&mut store, None);
-        Ok(store)
-    })();
-    metrics::observe_store_setup(started.elapsed());
-    result
+    }
 }
 
 /// Component initialization can call host functions before any export runs.
@@ -447,15 +448,4 @@ pub(super) async fn instantiate_with_call_chain(
     let result = instance_pre.instantiate_async(&mut *store).await;
     store.data_mut().leave_call();
     result.map_err(Into::into)
-}
-
-pub(super) fn reset_store_fuel(
-    store: &mut Store<SyncWasmStates>,
-    with_fuel: bool,
-    config: &WasmConfig,
-) {
-    if with_fuel {
-        let limit = config.max_instructions.unwrap_or(u64::MAX);
-        let _ = store.set_fuel(limit);
-    }
 }

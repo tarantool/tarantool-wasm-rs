@@ -11,7 +11,7 @@ use super::task::{self, OnCancel};
 use crate::runtime::{
     convert::{from_rmpv_with_ext, to_rmpv_with_userdata},
     tarantool_wasm::{
-        resources::{decode_resource_handle, encode_resource_argument},
+        resources::{decode_resource_handle, encode_resource_argument, SessionCallResult},
         start_wasm_instance_drop_resource, tt_wasm_close_instance_detached,
         tt_wasm_instance_drop_resource_detached, WasmInstanceTarget,
     },
@@ -196,9 +196,9 @@ pub(crate) fn to_rmpv_with_instance_tracking(
     })
 }
 
-pub(crate) fn mark_consumed(resources: &[LuaWasmResource], consumed: &[u64]) {
+pub(super) fn mark_consumed<T>(resources: &[LuaWasmResource], result: &SessionCallResult<T>) {
     for resource in resources {
-        if consumed.contains(&resource.0.id) {
+        if result.was_consumed(resource.0.id) {
             resource.0.alive.store(false, Ordering::Release);
         }
     }

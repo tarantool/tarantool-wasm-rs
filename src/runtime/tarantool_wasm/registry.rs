@@ -6,25 +6,56 @@ use cache::{ComponentCache, ComponentKey};
 use std::cell::RefCell;
 
 #[derive(Clone)]
-pub(super) struct LoadedModule {
-    pub(super) component: Component,
+pub(super) enum LoadedModule {
+    Regular(ModuleExecution),
+    Interpreter(Arc<SharedInterpreterEntry>),
+}
+
+impl LoadedModule {
+    pub(super) fn get(uid: &str) -> Result<Self> {
+        runtime_state
+            .modules
+            .read()
+            .unwrap()
+            .get(uid)
+            .cloned()
+            .ok_or_else(|| anyhow!("module `{uid}` not found"))
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ModuleExecution {
     pub(super) instance_pre: InstancePre<SyncWasmStates>,
-    pub(super) config: WasmConfig,
+    pub(super) config: Arc<WasmConfig>,
     pub(super) fuel: bool,
     pub(super) export_cache: Arc<ExportCache>,
-    pub(super) mode: ModuleMode,
 }
 
-#[derive(Clone)]
-pub(super) struct PreparedComponent {
-    pub(super) component: Component,
-    pub(super) instance_pre: InstancePre<SyncWasmStates>,
-}
+impl ModuleExecution {
+    fn load(path: &Path, config: WasmConfig) -> Result<Self> {
+        let fuel = config.max_instructions.is_some();
+        Ok(Self {
+            instance_pre: load_component(path, fuel, config.precompiled)?,
+            config: Arc::new(config),
+            fuel,
+            export_cache: Arc::new(ExportCache::default()),
+        })
+    }
 
-#[derive(Clone)]
-pub(super) enum ModuleMode {
-    Regular,
-    Interpreter(Arc<SharedInterpreterEntry>),
+    pub(super) fn get(uid: &str, config: Option<WasmConfig>) -> Result<Self> {
+        let mut execution = match LoadedModule::get(uid)? {
+            LoadedModule::Regular(module) => module,
+            LoadedModule::Interpreter(entry) => entry.execution.clone(),
+        };
+        if let Some(config) = config {
+            // Fuel support belongs to the compiled module even if the override omits a limit.
+            if config.max_instructions.is_some() && !execution.fuel {
+                return Err(anyhow!("module `{uid}` was loaded without fuel support"));
+            }
+            execution.config = Arc::new(config);
+        }
+        Ok(execution)
+    }
 }
 
 pub(super) struct RuntimeState {
@@ -33,7 +64,7 @@ pub(super) struct RuntimeState {
     pub linker: Arc<Linker<SyncWasmStates>>,
     pub fuel_engine: Engine,
     pub fuel_linker: Arc<Linker<SyncWasmStates>>,
-    pub components: RwLock<ComponentCache<PreparedComponent>>,
+    pub components: RwLock<ComponentCache<InstancePre<SyncWasmStates>>>,
     pub modules: RwLock<HashMap<String, LoadedModule>>,
     pub shared_interpreters: RwLock<HashMap<String, Arc<SharedInterpreterEntry>>>,
     pub sessions: RwLock<HashMap<String, Arc<WasmSession>>>,
@@ -98,7 +129,11 @@ impl RuntimeState {
     }
 }
 
-fn load_component(path: &Path, use_fuel: bool, precompiled: bool) -> Result<PreparedComponent> {
+fn load_component(
+    path: &Path,
+    use_fuel: bool,
+    precompiled: bool,
+) -> Result<InstancePre<SyncWasmStates>> {
     let source = fs::read(path)
         .map_err(|err| anyhow!("failed to read component `{}`: {err}", path.display()))?;
     let cache_key = ComponentKey {
@@ -157,10 +192,7 @@ fn load_component(path: &Path, use_fuel: bool, precompiled: bool) -> Result<Prep
         }
         Component::from_binary(engine, &source)?
     };
-    let prepared = PreparedComponent {
-        instance_pre: linker.instantiate_pre(&component)?,
-        component,
-    };
+    let prepared = linker.instantiate_pre(&component)?;
     metrics::observe_compilation(compilation_started.elapsed());
 
     let mut components = runtime_state.components.write().unwrap();
@@ -237,7 +269,6 @@ impl Drop for InterpreterStartup {
 /// returning a unique module identifier.
 pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<String> {
     lifecycle::ensure_running()?;
-    let use_fuel = config.max_instructions.is_some();
     let canonical_path = PathBuf::from(&path)
         .canonicalize()
         .map_err(|err| anyhow!("failed to canonicalize `{path}`: {err}"))?;
@@ -259,7 +290,7 @@ pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Str
                 .get(&path_key)
                 .cloned();
             if let Some(existing) = existing {
-                if existing.config != config {
+                if *existing.execution.config != config {
                     return Err(anyhow!(
                         "interpreter `{path_key}` already loaded with a different config"
                     ));
@@ -267,10 +298,7 @@ pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Str
                 existing.refcount.fetch_add(1, Ordering::Relaxed);
                 existing
             } else {
-                let prepared = load_component(&canonical_path, use_fuel, config.precompiled)?;
-                let component = prepared.component;
-                let instance_pre = prepared.instance_pre;
-                let export_cache = Arc::new(ExportCache::default());
+                let execution = ModuleExecution::load(&canonical_path, config)?;
                 let (cmd_tx, cmd_rx) = std_mpsc::channel();
                 let (ready_tx, ready_rx) = worker_result_channel();
                 let startup = WorkerStartup {
@@ -282,19 +310,11 @@ pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Str
                 let worker = spawn_tt_thread("wasm-interpreter".to_string(), {
                     let first_resource_id = Arc::clone(&first_resource_id);
                     let path_key_for_thread = path_key.clone();
-                    let component_for_thread = component.clone();
-                    let instance_pre_for_thread = instance_pre.clone();
-                    let config_for_thread = config.clone();
-                    let export_cache_for_thread = Arc::clone(&export_cache);
+                    let execution = execution.clone();
                     move || {
                         run_interpreter_worker(
                             path_key_for_thread,
-                            PreparedComponent {
-                                component: component_for_thread,
-                                instance_pre: instance_pre_for_thread,
-                            },
-                            config_for_thread,
-                            export_cache_for_thread,
+                            execution,
                             &first_resource_id,
                             startup,
                             cmd_rx,
@@ -311,19 +331,14 @@ pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Str
                     return Err(err);
                 }
                 if let Err(err) = lifecycle::ensure_running() {
-                    let (done_tx, _done_rx) = worker_result_channel();
-                    let _ = cmd_tx.send(InterpreterCommand::Close(done_tx));
+                    let _ = cmd_tx.send(InterpreterCommand::Close);
                     let _ = join_worker(worker).await;
                     return Err(err);
                 }
 
                 let created = Arc::new(SharedInterpreterEntry {
                     path_key: path_key.clone(),
-                    component: component.clone(),
-                    instance_pre,
-                    config: config.clone(),
-                    fuel: use_fuel,
-                    export_cache: Arc::clone(&export_cache),
+                    execution,
                     cmd_tx,
                     join_handle: Mutex::new(Some(worker)),
                     refcount: AtomicU64::new(1),
@@ -338,24 +353,9 @@ pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Str
             }
         };
 
-        LoadedModule {
-            component: entry.component.clone(),
-            instance_pre: entry.instance_pre.clone(),
-            config: entry.config.clone(),
-            fuel: entry.fuel,
-            export_cache: Arc::clone(&entry.export_cache),
-            mode: ModuleMode::Interpreter(entry),
-        }
+        LoadedModule::Interpreter(entry)
     } else {
-        let prepared = load_component(&canonical_path, use_fuel, config.precompiled)?;
-        LoadedModule {
-            component: prepared.component,
-            instance_pre: prepared.instance_pre,
-            config,
-            fuel: use_fuel,
-            export_cache: Arc::new(ExportCache::default()),
-            mode: ModuleMode::Regular,
-        }
+        LoadedModule::Regular(ModuleExecution::load(&canonical_path, config)?)
     };
 
     lifecycle::ensure_running()?;
@@ -390,7 +390,7 @@ pub async fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
                     session.check_wait(&chain, handle)?;
                 }
             }
-            if let ModuleMode::Interpreter(entry) = &module.get().mode {
+            if let LoadedModule::Interpreter(entry) = module.get() {
                 if entry.refcount.load(Ordering::Relaxed) == 1 {
                     reentrancy::check_target(
                         &chain,
@@ -400,7 +400,7 @@ pub async fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
                 }
             }
         }
-        module.remove().mode
+        module.remove()
     };
 
     let mut sessions_to_close = Vec::new();
@@ -419,7 +419,7 @@ pub async fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
     // Release the reference before any close can yield and change which
     // module owns the last reference to the interpreter.
     let mut interpreter_to_close = None;
-    if let ModuleMode::Interpreter(entry) = mode {
+    if let LoadedModule::Interpreter(entry) = mode {
         let previous = entry.refcount.fetch_sub(1, Ordering::Relaxed);
         if previous == 0 {
             entry.refcount.store(0, Ordering::Relaxed);
@@ -469,21 +469,9 @@ pub(super) type ExportMap = HashMap<String, ExportNamespace>;
 /// Retrieve a map of exported functions grouped by namespace.
 pub fn tt_wasm_export_names(module_uid: String) -> Result<ExportMap> {
     lifecycle::ensure_running()?;
-    let loaded = runtime_state
-        .modules
-        .read()
-        .unwrap()
-        .get(&module_uid)
-        .ok_or_else(|| anyhow::anyhow!("module `{}` not found", module_uid))?
-        .clone();
-
-    let component = loaded.component;
-    let ty = component.component_type();
-    let engine = if loaded.fuel {
-        &runtime_state.fuel_engine
-    } else {
-        &runtime_state.engine
-    };
+    let execution = ModuleExecution::get(&module_uid, None)?;
+    let ty = execution.instance_pre.component().component_type();
+    let engine = execution.instance_pre.engine();
 
     let mut out: ExportMap = HashMap::new();
 

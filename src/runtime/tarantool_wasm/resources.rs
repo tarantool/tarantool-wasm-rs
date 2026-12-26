@@ -15,14 +15,23 @@ pub(crate) struct ResourceHandle {
     pub(crate) resource: String,
 }
 
-pub(crate) struct SessionCallResult {
-    pub(crate) value: Result<RmpvValue>,
-    pub(crate) consumed: Vec<u64>,
+pub(crate) struct SessionCallResult<T = RmpvValue> {
+    pub(crate) value: Result<T>,
+    consumed: Vec<u64>,
 }
 
-pub(crate) struct SessionBatchResult {
-    pub(crate) values: Result<Vec<RmpvValue>>,
-    pub(crate) consumed: Vec<u64>,
+pub(super) type SessionBatchResult = SessionCallResult<Vec<RmpvValue>>;
+
+impl<T> SessionCallResult<T> {
+    pub(super) fn new(value: Result<T>, mut consumed: Vec<u64>) -> Self {
+        // Sort on the worker so TX can check ownership without scanning the batch per handle.
+        consumed.sort_unstable();
+        Self { value, consumed }
+    }
+
+    pub(crate) fn was_consumed(&self, id: u64) -> bool {
+        self.consumed.binary_search(&id).is_ok()
+    }
 }
 
 #[derive(Clone)]
@@ -288,6 +297,14 @@ pub(crate) fn decode_resource_handle(value: &RmpvValue) -> Result<ResourceHandle
 mod tests {
     use super::*;
     use wasmtime::component::Resource;
+
+    #[test]
+    fn failed_calls_report_consumed_ids_in_any_argument_order() {
+        let result = SessionBatchResult::new(Err(anyhow!("trap")), vec![7, 1, 5, 3]);
+        for id in 0..=8 {
+            assert_eq!(result.was_consumed(id), id % 2 == 1);
+        }
+    }
 
     #[test]
     fn handle_round_trips_with_or_without_an_interface() -> Result<()> {

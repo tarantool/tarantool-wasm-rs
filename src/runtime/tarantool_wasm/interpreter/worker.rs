@@ -21,12 +21,7 @@ fn decode_exec_response(value: RmpvValue) -> Result<()> {
 struct InterpreterInstanceCtx<'a> {
     path_key: &'a str,
     first_resource_id: &'a AtomicU64,
-    engine: &'a Engine,
-    export_cache: &'a ExportCache,
-    component: &'a Component,
-    instance_pre: &'a InstancePre<SyncWasmStates>,
-    config: &'a WasmConfig,
-    with_fuel: bool,
+    execution: &'a ModuleExecution,
     rt: &'a tokio::runtime::Runtime,
 }
 
@@ -42,18 +37,14 @@ fn instantiate_interpreter_instance(
     caller_chain: CallChain,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<InterpreterInstance> {
-    let mut store = init_store(
-        ctx.engine,
-        ctx.config,
-        ctx.with_fuel,
-        store::StoreIo::Files(cancelled),
-    )?;
+    let instance_pre = &ctx.execution.instance_pre;
+    let mut store = ctx.execution.init_store(store::StoreIo::Files(cancelled))?;
     let started = std::time::Instant::now();
     let instance = ctx
         .rt
         .block_on(instantiate_with_call_chain(
             &mut store,
-            ctx.instance_pre,
+            instance_pre,
             caller_chain,
         ))
         .map_err(|err| {
@@ -64,8 +55,8 @@ fn instantiate_interpreter_instance(
         })?;
     metrics::observe_instantiation(started.elapsed());
     let resources = SessionResources::new_with_next_id(
-        ctx.engine,
-        ctx.component,
+        instance_pre.engine(),
+        instance_pre.component(),
         &instance,
         &mut store,
         next_resource_id,
@@ -87,7 +78,7 @@ impl InterpreterInstance {
         call_chain: CallChain,
     ) -> Result<Vec<u8>> {
         let job = CallJob::new(None, "call".to_string(), Vec::new());
-        let index = resolve_call_export_index(ctx.component, ctx.export_cache, &job)?;
+        let index = ctx.execution.resolve_call_export_index(&job)?;
         let call = self
             .instance
             .get_typed_func::<(String, Vec<u8>), (Result<Vec<u8>, String>,)>(
@@ -142,9 +133,7 @@ impl InterpreterInstance {
 
 pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
     path_key: String,
-    prepared: PreparedComponent,
-    config: WasmConfig,
-    export_cache: Arc<ExportCache>,
+    execution: ModuleExecution,
     first_resource_id: &AtomicU64,
     startup: WorkerStartup,
     cmd_rx: std_mpsc::Receiver<InterpreterCommand>,
@@ -153,16 +142,6 @@ pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
         caller_chain,
         ready_tx,
     } = startup;
-    let PreparedComponent {
-        component,
-        instance_pre,
-    } = prepared;
-    let with_fuel = config.max_instructions.is_some();
-    let engine = if with_fuel {
-        &runtime_state.fuel_engine
-    } else {
-        &runtime_state.engine
-    };
     let runtime_started = std::time::Instant::now();
     let rt = Builder::new_current_thread()
         .enable_time()
@@ -174,12 +153,7 @@ pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
     let instance_ctx = InterpreterInstanceCtx {
         path_key: &path_key,
         first_resource_id,
-        engine,
-        export_cache: &export_cache,
-        component: &component,
-        instance_pre: &instance_pre,
-        config: &config,
-        with_fuel,
+        execution: &execution,
         rt: &rt,
     };
     let mut state = match instantiate_interpreter_instance(&instance_ctx, 1, caller_chain, &|| {
@@ -198,9 +172,9 @@ pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
     while let Ok(command) = cmd_rx.recv() {
         if !matches!(
             command,
-            InterpreterCommand::DropResource(..) | InterpreterCommand::Close(_)
+            InterpreterCommand::DropResource(..) | InterpreterCommand::Close
         ) {
-            reset_store_fuel(&mut state.store, with_fuel, &config);
+            execution.reset_store_fuel(&mut state.store);
         }
 
         let keep_running;
@@ -218,11 +192,9 @@ pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
                     .with_caller_session_id(caller_session_id)
                     .with_call_chain(call_chain);
                 let mut result = rt
-                    .block_on(execute_call_job_on_instance(
+                    .block_on(execution.execute_on_instance(
                         &mut state.store,
                         &state.instance,
-                        &component,
-                        &export_cache,
                         calls::CallMode::Plain,
                         &job,
                         &mut scratch,
@@ -252,11 +224,9 @@ pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
                 let _ = result_tx.send(result);
             }
             InterpreterCommand::ExportCall(job, result_tx) => {
-                let mut result = rt.block_on(execute_session_call_job_on_instance(
+                let mut result = rt.block_on(execution.execute_session_call(
                     &mut state.store,
                     &state.instance,
-                    &component,
-                    &export_cache,
                     &mut state.resources,
                     &job,
                     &mut scratch,
@@ -272,10 +242,8 @@ pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
                 }
                 continue;
             }
-            InterpreterCommand::Close(done_tx) => {
-                let result = rt.block_on(state.resources.drop_all(&mut state.store));
-                let _ = done_tx.send(result);
-                break;
+            InterpreterCommand::Close => {
+                return rt.block_on(state.resources.drop_all(&mut state.store))
             }
         }
         if !keep_running {

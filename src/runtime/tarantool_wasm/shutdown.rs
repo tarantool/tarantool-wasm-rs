@@ -42,12 +42,10 @@ pub(super) fn shutdown_runtime() -> Result<()> {
     };
 
     for (_, session) in &sessions {
-        let (done_tx, _done_rx) = worker_result_channel();
-        let _ = session.cmd_tx.send(SessionCommand::Close(done_tx));
+        let _ = session.cmd_tx.send(SessionCommand::Close);
     }
     for (_, interpreter) in &interpreters {
-        let (done_tx, _done_rx) = worker_result_channel();
-        let _ = interpreter.cmd_tx.send(InterpreterCommand::Close(done_tx));
+        let _ = interpreter.cmd_tx.send(InterpreterCommand::Close);
     }
     for (_, run) in &runs {
         run.cancel_tx.request();
@@ -89,13 +87,7 @@ pub(super) fn shutdown_runtime() -> Result<()> {
             &mut errors,
         );
     }
-    for (name, handle) in super::session::take_detached_session_workers() {
-        match handle.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => errors.push(format!("detached session `{name}` failed: {err}")),
-            Err(_) => errors.push(format!("detached session `{name}` panicked")),
-        }
-    }
+    session::join_all_detached_workers();
     for pipe in pipes {
         if let Err(err) = pipe.wait_join_for_cleanup() {
             errors.push(format!("pipe process failed: {err}"));
