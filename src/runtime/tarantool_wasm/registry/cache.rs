@@ -38,6 +38,11 @@ impl<T> ComponentCache<T> {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn contains_key(&self, key: &ComponentKey) -> bool {
+        self.entries.contains_key(key)
+    }
+
     pub(super) fn get(&self, key: &ComponentKey, source: &[u8]) -> Option<&T> {
         let entry = self.entries.get(key)?;
         (entry.source == source).then_some(&entry.prepared)
