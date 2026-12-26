@@ -5,7 +5,10 @@ use anyhow::{anyhow, Result};
 use hashbrown::{Equivalent, HashMap};
 use rmpv::Value as RmpvValue;
 use wasmtime::{
-    component::{types::Type, ComponentExportIndex, Instance, ResourceAny, Val},
+    component::{
+        types::{ComponentExtern, ComponentItem, Type},
+        Component, ComponentExportIndex, Instance, ResourceAny, Val,
+    },
     AsContext, Store,
 };
 
@@ -64,6 +67,35 @@ impl CallScratch {
 
 pub(super) type ExportCache = RwLock<HashMap<ExportCacheKey, ComponentExportIndex>>;
 
+// Walk actual export names rather than hashing every slash-delimited prefix
+// of a potentially long selector. WIT interface names can contain slashes.
+fn nested_interface<'a>(
+    component: &Component,
+    parent: Option<&ComponentExportIndex>,
+    name: &str,
+    exports: impl Iterator<Item = (&'a str, ComponentExtern<'a>)>,
+) -> Option<ComponentExportIndex> {
+    let (prefix, item) = exports
+        .filter(|(key, _)| {
+            name.strip_prefix(key)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .max_by_key(|(key, _)| key.len())?;
+    let ComponentItem::ComponentInstance(child) = item.ty else {
+        return None;
+    };
+    let index = component.get_export_index(parent, prefix)?;
+    let rest = &name[prefix.len() + 1..];
+    component.get_export_index(Some(&index), rest).or_else(|| {
+        nested_interface(
+            component,
+            Some(&index),
+            rest,
+            child.exports(component.engine()),
+        )
+    })
+}
+
 impl ModuleExecution {
     pub(super) fn resolve_call_export_index(&self, job: &CallJob) -> Result<ComponentExportIndex> {
         let component = self.instance_pre.component();
@@ -81,6 +113,14 @@ impl ModuleExecution {
         let resolved = if let Some(interface_name) = job.interface.as_deref() {
             let interface_index = component
                 .get_export_index(None, interface_name)
+                .or_else(|| {
+                    nested_interface(
+                        component,
+                        None,
+                        interface_name,
+                        component.component_type().exports(component.engine()),
+                    )
+                })
                 .ok_or_else(|| anyhow!("interface export `{}` not found", interface_name))?;
 
             component

@@ -44,6 +44,9 @@ finish.
 Writes to guest stdin now report a closed pipe after the guest exits.
 `read_any` can drain one stream while another fiber reads the other.
 
+`wasm.call` and `wasm.bind` resolve nested exports such as
+`outer/inner::get`.
+
 ### Performance
 
 Stateless workers start in parallel.
