@@ -6,6 +6,7 @@ use super::*;
 use cache::ComponentKey;
 use loader::ComponentLoader;
 use std::cell::RefCell;
+use std::sync::OnceLock;
 
 #[derive(Clone)]
 pub(super) enum LoadedModule {
@@ -71,8 +72,8 @@ impl ModuleExecution {
 
 pub(super) struct RuntimeState {
     pub(super) tx_thread_id: ThreadId,
-    linker: Linker<SyncWasmStates>,
-    fuel_linker: Linker<SyncWasmStates>,
+    cache: Option<Cache>,
+    linkers: [OnceLock<Result<Linker<SyncWasmStates>>>; 2],
     pub(super) loader: Mutex<Option<ComponentLoader>>,
     pub modules: RwLock<HashMap<String, LoadedModule>>,
     pub shared_interpreters: RwLock<HashMap<String, Arc<SharedInterpreterEntry>>>,
@@ -97,12 +98,6 @@ impl RuntimeState {
                 None
             }
         };
-        let engine = Engine::new(&runtime_config(false, cache.clone())).unwrap();
-        let fuel_engine = Engine::new(&runtime_config(true, cache)).unwrap();
-
-        let linker = build_runtime_linker(&engine);
-        let fuel_linker = build_runtime_linker(&fuel_engine);
-
         let modules = RwLock::new(HashMap::new());
         let shared_interpreters = RwLock::new(HashMap::new());
         let sessions = RwLock::new(HashMap::new());
@@ -116,8 +111,8 @@ impl RuntimeState {
 
         RuntimeState {
             tx_thread_id: thread::current().id(),
-            linker,
-            fuel_linker,
+            cache,
+            linkers: Default::default(),
             loader: Mutex::new(None),
             modules,
             shared_interpreters,
@@ -131,17 +126,21 @@ impl RuntimeState {
         }
     }
 
-    fn linker(&self, use_fuel: bool) -> &Linker<SyncWasmStates> {
-        if use_fuel {
-            &self.fuel_linker
-        } else {
-            &self.linker
-        }
+    fn linker(&self, use_fuel: bool) -> Result<&Linker<SyncWasmStates>> {
+        self.linkers[usize::from(use_fuel)]
+            .get_or_init(|| {
+                let engine = Engine::new(&runtime_config(use_fuel, self.cache.clone()))?;
+                Ok(build_runtime_linker(&engine))
+            })
+            .as_ref()
+            .map_err(|err| anyhow!("failed to initialize Wasmtime engine: {err:#}"))
     }
 
     pub(super) fn increment_epochs(&self) {
-        self.linker.engine().increment_epoch();
-        self.fuel_linker.engine().increment_epoch();
+        // Shutdown must not initialize an unused engine.
+        for linker in self.linkers.iter().filter_map(OnceLock::get).flatten() {
+            linker.engine().increment_epoch();
+        }
     }
 }
 
@@ -158,7 +157,7 @@ pub fn tt_wasm_precompile_component(
         return Err(anyhow!("component `{input}` is already precompiled"));
     }
     let engine = runtime_state
-        .linker(config.max_instructions.is_some())
+        .linker(config.max_instructions.is_some())?
         .engine();
     let compilation_started = std::time::Instant::now();
     let artifact = engine

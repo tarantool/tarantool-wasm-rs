@@ -58,7 +58,8 @@ such as `wasimath`.
 
 ### Performance
 
-Stateless workers start in parallel.
+Wasmtime engines initialize on demand. Stateless workers start in
+parallel.
 
 `wasm.bind` skips formatting export signatures.
 
