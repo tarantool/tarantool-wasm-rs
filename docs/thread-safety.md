@@ -2,7 +2,7 @@
 
 Tarantool's database, transaction, session, fiber-local diagnostics, tuple,
 iterator, key-def, and tuple-format APIs are treated as TX-thread-only. Host
-bindings dispatch these operations through `Executor::execute` and call
+bindings dispatch these operations through `ChainedExecutor::execute` and call
 `debug_assert_tx_thread()` immediately before entering Tarantool. The same
 assertion protects TX-owned iterator destruction.
 
