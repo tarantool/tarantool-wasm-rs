@@ -24,6 +24,17 @@ g.after_each(function(cg)
     end
 end)
 
+g.test_write_after_guest_exit_reports_closed_reader = function(cg)
+    cg.process = wasm.pipe.spawn(cg.module, {
+        inherit_env = false,
+        env = {EXIT_CODE = '0'},
+    }, {capacity = 1})
+    t.assert(cg.process:join({timeout_ms = 5000}))
+    t.assert_not(cg.process:is_alive())
+    t.assert_error_msg_contains('pipe reader is closed', cg.process.write,
+        cg.process, 'x', {timeout_ms = 1000})
+end
+
 g.test_join_preserves_binary_output_and_eof = function(cg)
     cg.process = wasm.pipe.spawn(cg.module, nil, {capacity = 64})
     local payload = 'left\0right\255'
