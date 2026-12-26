@@ -255,28 +255,27 @@ impl box_tuple::Host for SyncWasmStates {
         left: BoxTuple,
         right: BoxTuple,
     ) -> wasmtime::Result<i32> {
+        let trap = |err: BoxError| wasmtime::Error::msg(err.message);
         let key_def = self
-            .key_def_ptr(key_def)
-            .map_err(|err| wasmtime::Error::msg(err.message))?;
-        let left = self
-            .tuple_ptr(left)
-            .map_err(|err| wasmtime::Error::msg(err.message))?;
-        let right = self
-            .tuple_ptr(right)
-            .map_err(|err| wasmtime::Error::msg(err.message))?;
-        Ok(self
-            .executor()
+            .key_def(key_def)
+            .map_err(trap)?
+            .comparable_ptr()
+            .map_err(trap)?;
+        let left = self.tuple_ptr(left).map_err(trap)?;
+        let right = self.tuple_ptr(right).map_err(trap)?;
+        self.executor()
             .execute(move || {
-                debug_assert_tx_thread();
-                unsafe {
+                super::key_def::validate_tuple_on_tx(key_def, left).map_err(trap)?;
+                super::key_def::validate_tuple_on_tx(key_def, right).map_err(trap)?;
+                Ok(unsafe {
                     ffi::tuple::box_tuple_compare(
                         left as *mut _,
                         right as *mut _,
                         key_def as *mut _,
                     )
-                }
+                })
             })
-            .await)
+            .await
     }
 
     async fn compare_with_key(
@@ -287,10 +286,10 @@ impl box_tuple::Host for SyncWasmStates {
     ) -> Result<i32, BoxError> {
         let key = validate_array(key)?;
         let tuple = self.tuple_ptr(tuple)?;
-        let key_def = self.key_def_ptr(key_def)?;
+        let key_def = self.key_def(key_def)?.comparable_ptr()?;
         self.executor()
             .execute(move || {
-                debug_assert_tx_thread();
+                super::key_def::validate_tuple_on_tx(key_def, tuple)?;
                 let key = key.on_tx()?;
                 let mut key_size = 0;
                 let rc = unsafe {

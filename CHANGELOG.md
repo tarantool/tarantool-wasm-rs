@@ -26,6 +26,10 @@ infinities instead of converting them to `null`.
 Database operations now reject malformed decimal, UUID and datetime
 extensions in MessagePack input. Encode UUIDs with `fixext16`.
 
+Tuple validation, comparison and key extraction reject multikey paths.
+Comparisons also reject incompatible tuples and array or map key parts.
+`box-tuple.compare` traps on these errors.
+
 ### Fixes
 
 Concurrent loads with `interpreter = true` respect request order and
