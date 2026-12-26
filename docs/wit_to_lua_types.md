@@ -7,8 +7,8 @@ Reference: [WIT Type System Specification](https://component-model.bytecodeallia
 | WIT Type                  | Lua Representation             | Notes                                          |
 | ------------------------- | -------------------------------| ---------------------------------------------- |
 | `bool`                    | `true` / `false`               | Boolean literal                                |
-| `s8`, `s16`, `s32`, `s64` | `number`                       | Signed integers                                |
-| `u8`, `u16`, `u32`, `u64` | `number` or `uint64_t` cdata   | Values above `i64::MAX` are returned as LuaJIT cdata |
+| `s8`, `s16`, `s32`, `u8`, `u16`, `u32` | `number` | Exact integers |
+| `s64`, `u64` | `number` or LuaJIT integer cdata | See [Integer ranges](#integer-ranges) |
 | `f32`, `f64`              | `number`                       | Floating point values                          |
 | `char`                    | `string` (1-character)         | UTF-8 single character                         |
 | `string`                  | `string`                       | UTF-8 string                                   |
@@ -43,6 +43,19 @@ component:t_bool(false)
 component:t_bool(-3)      -- `x` interpreted as false
 component:t_bool("yes")   -- `x` interpreted as false
 ```
+
+### Integer ranges
+
+The host checks signed and unsigned integer arguments against the range of
+the declared WIT type before calling the guest. For example, passing `256`
+to a `u8` parameter raises an error. The same check applies to integers
+inside lists, records, and other compound values.
+
+The host returns integers from `-(2^53 - 1)` through `2^53 - 1` as Lua
+numbers. Outside this range it returns LuaJIT cdata to preserve all bits.
+Negative values use `int64_t` and positive values use `uint64_t`. Pass large
+arguments as cdata too, for example `9007199254740993ULL`. A Lua number may
+already have lost precision before the call.
 
 ### Types: `s8`, `s16`, `s32`, `s64`
 
