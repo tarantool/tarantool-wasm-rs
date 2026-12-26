@@ -269,6 +269,47 @@ def answer():
     t.assert_equals(wasm.interpreter_call(m, 'answer'), 42)
 end
 
+g.test_cancelled_waiters_do_not_modify_shared_state = function(cg)
+    local fiber = require('fiber')
+    local m, alias = load_interpreter(cg), load_interpreter(cg)
+    wasm.interpreter_exec(m, [[
+import time
+x = 0
+def block():
+    time.sleep(0.15)
+def mutate():
+    global x
+    x += 1
+def read():
+    return x
+]])
+    local function check_waiters()
+        for _, op in ipairs({
+            function() return wasm.interpreter_exec(alias, 'x = 21') end,
+            function() return wasm.interpreter_call(alias, 'mutate') end,
+        }) do
+            local result = fiber.channel(1)
+            local waiter = fiber.create(function() result:put({pcall(op)}) end)
+            waiter:cancel()
+            local ok, err = unpack(assert(result:get(5)))
+            t.assert_not(ok)
+            t.assert_str_contains(tostring(err), 'cancel')
+        end
+    end
+    local done = fiber.channel(1)
+    local first = fiber.create(function()
+        done:put({pcall(wasm.interpreter_call, m, 'block')})
+    end)
+    check_waiters()
+    -- Cancelling the active caller releases the Lua lock while the worker
+    -- is still busy. Commands cancelled in the queue must be skipped too.
+    fiber.sleep(0.02)
+    first:cancel()
+    t.assert_not(assert(done:get(5))[1])
+    check_waiters()
+    t.assert_equals(wasm.interpreter_call(m, 'read'), 0)
+end
+
 g.test_concurrent_fibers_are_serialized = function(cg)
     local fiber = require('fiber')
     local m = load_interpreter(cg)

@@ -25,8 +25,8 @@ The library exposes a Lua module named `wasm` which is built from `src/lib.rs`. 
   the runtime's exact Wasmtime configuration.
 - `run(uid[, opts]) -> join_handle` – run a component using the `wasi:cli/run` entry point in a background
   thread. When present, `opts` replaces the complete configuration passed to `load`; it is not merged field by field.
-- `cancel(handle) -> bool` – request cancellation of a task started with `run` and wait for the worker
-  thread to terminate.
+- `cancel(handle) -> bool` – request cancellation of a task started with `run`. Wait for the
+  worker to finish unless another fiber already owns the wait. In that case, return `true` immediately.
 - `join(handle)` – wait for completion of a module started with `run`.
 - `call(uid, func, ...) -> any` – call an exported function synchronously. Arguments and results are encoded with MessagePack.
 - `batch(uid, calls) -> table` – execute multiple exports sequentially inside one worker thread. Each item gets a new

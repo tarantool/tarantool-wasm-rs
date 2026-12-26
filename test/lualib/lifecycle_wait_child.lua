@@ -159,7 +159,204 @@ local function drop_with_saved_proxy()
     assert(wasm.stats().current.interpreters == 0)
 end
 
-if arg[1] == 'close_session' or arg[1] == 'drop' then
+local function crossing_callbacks()
+    local module = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
+    local a, b = wasm.open_session(module), wasm.open_session(module)
+    local entered, proceed, done = fiber.channel(2), fiber.channel(2), fiber.channel(2)
+    local other = b
+    wasm.register_callback('command-handler', function()
+        local target = other
+        entered:put(true)
+        assert(proceed:get(5))
+        assert_rejected(wasm.close_session, target)
+        entered:put(true)
+        assert(proceed:get(5))
+        return true
+    end)
+    for _, session in ipairs({a, b}) do
+        fiber.create(function()
+            done:put({pcall(wasm.session_call, session, 'wasi:cli/run@0.2.12::run')})
+        end)
+        assert(entered:get(5))
+        other = a
+    end
+    -- Keep both callbacks active until both close attempts return.
+    for _ = 1, 2 do proceed:put(true) end
+    for _ = 1, 2 do assert(entered:get(5), 'crossing callbacks blocked') end
+    for _ = 1, 2 do proceed:put(true) end
+    for _ = 1, 2 do
+        local ok, result = unpack(assert(done:get(5)))
+        assert(ok and result[1], tostring(result))
+    end
+    assert(wasm.stats().current.sessions == 2)
+    assert(wasm.drop(module))
+    wasm.unregister_callback('command-handler')
+end
+
+local function join_from_callback()
+    local module = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
+    local ready = fiber.channel(1)
+    for _, pipe in ipairs({false, true}) do
+        local checked = fiber.channel(1)
+        wasm.register_callback('command-handler', function()
+            local handle = assert(ready:get(5))
+            if pipe then
+                assert_rejected(handle.read, handle)
+                assert_rejected(handle.read_any, handle)
+                assert(handle:write('a'))
+                assert_rejected(function() handle:write('b') end)
+                assert_rejected(handle.join, handle)
+                assert_rejected(handle.close, handle)
+            else
+                assert_rejected(wasm.join, handle)
+                assert_rejected(wasm.cancel, handle)
+            end
+            checked:put(true)
+            return true
+        end)
+        local handle = pipe and wasm.pipe.spawn(module, nil, {capacity = 1}) or wasm.run(module)
+        ready:put(handle)
+        assert(checked:get(5), 'callback waited for its own worker')
+        if pipe then
+            assert(handle:join())
+        else
+            assert(wasm.join(handle))
+        end
+    end
+    wasm.unregister_callback('command-handler')
+    assert(wasm.drop(module))
+end
+
+local function run_startup()
+    local tmp = fio.tempdir()
+    box.cfg({wal_mode = 'none', memtx_dir = tmp, wal_dir = tmp, vinyl_dir = tmp, log_level = 3})
+    box.ctl.set_on_shutdown_timeout(10)
+    local module = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
+    wasm.register_callback('command-handler', function() return true end)
+    local ffi = require('ffi')
+    ffi.cdef('int mkfifo(const char *pathname, unsigned int mode);')
+    for index, stream in ipairs({'stdin', 'stdin', 'stdout', 'stderr'}) do
+        local fifo = fio.pathjoin(tmp, stream .. index)
+        assert(ffi.C.mkfifo(fifo, 384) == 0)
+        local cancel = index > 1
+        local result = fiber.channel(1)
+        local worker = fiber.create(function()
+            result:put({pcall(wasm.run, module, {[stream] = fifo})})
+        end)
+        if cancel then
+            -- No peer will arrive. The worker must not hold up shutdown.
+            fiber.sleep(0.03)
+            worker:cancel()
+        else
+            -- The worker waits for this writer. Blocking TX here would deadlock.
+            local writer = assert(fio.open(fifo, {'O_WRONLY'}))
+            writer:close()
+        end
+        local ok, handle = unpack(assert(result:get(5)))
+        if cancel then
+            assert(not ok and tostring(handle):find('cancel', 1, true), tostring(handle))
+        else
+            assert(ok, handle)
+            assert(wasm.join(handle))
+        end
+        assert(wasm.stats().current.runs == 0)
+    end
+    fio.rmtree(tmp)
+    assert(wasm.drop(module))
+    wasm.unregister_callback('command-handler')
+end
+
+local function concurrent_sessions()
+    local modules = {wasm.load(path), wasm.load(path)}
+    local done = fiber.channel(10)
+    for i = 1, 10 do
+        local module = modules[1 + i % 2]
+        fiber.create(function() done:put({module, pcall(wasm.open_session, module)}) end)
+    end
+    local sessions = {}
+    for _ = 1, 10 do
+        local module, ok, session = unpack(assert(done:get(5)))
+        assert(ok and type(session) == 'string' and session ~= module, tostring(session))
+        assert(not sessions[session], 'duplicate session')
+        sessions[session] = module
+    end
+    assert(wasm.stats().current.sessions == 10)
+    assert(wasm.drop(modules[1]))
+    for session, module in pairs(sessions) do
+        local ok, value = pcall(wasm.session_call, session, 't-u8', 42)
+        if module == modules[1] then
+            assert(not ok and tostring(value):find('not found', 1, true))
+        else
+            assert(ok and value == 42)
+        end
+    end
+    assert(wasm.drop(modules[2]))
+    assert(wasm.stats().current.sessions == 0)
+end
+
+local function mixed_startup()
+    local module = wasm.load(path)
+    local loaded = start_load({interpreter = true})
+    local opened, bound = fiber.channel(1), fiber.channel(1)
+    fiber.create(function() opened:put({pcall(wasm.open_session, module)}) end)
+    fiber.create(function() bound:put({pcall(wasm.bind, module)}) end)
+    local interpreter = assert(loaded:get(5))
+    local session = assert(opened:get(5))
+    local proxy = assert(bound:get(5))
+    assert(interpreter[1] and type(interpreter[2]) == 'string', tostring(interpreter[2]))
+    assert(session[1] and wasm.session_call(session[2], 't-u8', 42) == 42)
+    assert(proxy[1] and proxy[2]['t-u8'](43) == 43)
+    assert(wasm.drop(module))
+    assert(wasm.drop(interpreter[2]))
+end
+
+local function load_config_snapshot()
+    local first = start_load({interpreter = true})
+    local opts = {interpreter = true}
+    local second = start_load(opts)
+    opts.interpreter = false
+    local a, b = assert(first:get(5)), assert(second:get(5))
+    assert(a[1] and b[1])
+    assert(type(wasm.bind(b[2]).interpreter_call) == 'function')
+    assert(wasm.drop(a[2]))
+    assert(wasm.stats().current.interpreters == 1)
+    assert(wasm.drop(b[2]))
+end
+
+local function cancel_startup()
+    local module = wasm.load(path)
+    for _, start in ipairs({
+        function() return wasm.open_session(module) end,
+        function() return wasm.bind(module) end,
+        function() return wasm.load(path, {interpreter = true}) end,
+    }) do
+        local done = fiber.channel(1)
+        local worker = fiber.create(function() done:put({pcall(start)}) end)
+        worker:cancel()
+        local ok, err = unpack(assert(done:get(5)))
+        assert(not ok and tostring(err):find('cancel', 1, true), tostring(err))
+    end
+    local current = wasm.stats().current
+    assert(current.sessions == 0 and current.modules == 1 and current.interpreters == 0)
+    assert(wasm.drop(wasm.load(path, {interpreter = true})))
+    assert(wasm.drop(module))
+end
+
+if arg[1] == 'join_from_callback' then
+    join_from_callback()
+elseif arg[1] == 'crossing_callbacks' then
+    crossing_callbacks()
+elseif arg[1] == 'run_startup' then
+    run_startup()
+elseif arg[1] == 'concurrent_sessions' then
+    concurrent_sessions()
+elseif arg[1] == 'mixed_startup' then
+    mixed_startup()
+elseif arg[1] == 'load_config_snapshot' then
+    load_config_snapshot()
+elseif arg[1] == 'cancel_startup' then
+    cancel_startup()
+elseif arg[1] == 'close_session' or arg[1] == 'drop' then
     close_from_callback(arg[1])
 elseif arg[1] == 'drop_interpreter' then
     drop_interpreter()

@@ -9,3 +9,4 @@ mod proxy;
 mod resource;
 mod session;
 mod stats;
+mod task;

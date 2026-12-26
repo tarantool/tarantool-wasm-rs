@@ -22,7 +22,7 @@ API boundary.
 | Diagnostics | read, set, and clear Tarantool's fiber-local last error |
 | Tuples | creation, update/upsert, reference counts, fields, validation, comparison, iterators |
 | Metadata | key-def and tuple-format creation, use, reference counts, and destruction; APIs returning box-region memory are enclosed in a savepoint guard that truncates the current TX fiber region after copying |
-| Runtime integration | `coio_call`, `coio_wait`, shutdown trigger callbacks, and fiber operations |
+| Runtime integration | `coio_wait`, shutdown trigger callbacks, and fiber operations |
 | Metrics | `tarantool_uptime` |
 
 During `wasm.run` or `wasm.pipe`, transaction begin spawns a dedicated

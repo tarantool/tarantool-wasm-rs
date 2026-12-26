@@ -147,6 +147,7 @@ g.test_interpreter_export_recovery_keeps_resource_ids_distinct = function()
     local consume = counters['consume-with-delta']
     t.assert_error_msg_contains('expected u32', consume, consumed, 'invalid')
     t.assert_equals(counters.peek(consumed), 42)
+    t.assert(previous:is_alive())
 
     -- The guest traps while returning a value larger than u32.
     t.assert_error_msg_contains('error while executing at wasm', consume, consumed, 4294967295)
@@ -154,6 +155,9 @@ g.test_interpreter_export_recovery_keeps_resource_ids_distinct = function()
     local current = counters.counter.new(17)
     -- A stale handle must never alias a resource in the replacement instance.
     t.assert_error_msg_contains('no longer available', counters.peek, previous)
+    t.assert_not(previous:is_alive())
+    t.assert_not(previous:drop())
+    t.assert(current:is_alive())
     t.assert_equals(counters.consume(current), 17)
     t.assert(wasm.drop(module))
 end
@@ -243,7 +247,9 @@ g.test_failed_batch_only_consumes_transferred_resources = function(cg)
         return wasm.session_call(session, selector .. '[constructor]counter', value)
     end
     local consumed, borrowed, restored, skipped = counter(11), counter(12), counter(13), counter(14)
+    local last = counter(15)
     local ok, err = pcall(wasm.session_batch, session, {
+        {selector .. 'consume', last},
         {selector .. 'consume', consumed},
         {selector .. 'peek', borrowed},
         {selector .. 'consume-with-delta', restored, 'invalid'},
@@ -252,6 +258,7 @@ g.test_failed_batch_only_consumes_transferred_resources = function(cg)
     t.assert_not(ok)
     t.assert_str_contains(tostring(err), 'expected u32')
     t.assert_not(consumed:is_alive())
+    t.assert_not(last:is_alive())
     t.assert(borrowed:is_alive())
     t.assert(restored:is_alive())
     t.assert(skipped:is_alive())
@@ -293,6 +300,28 @@ g.test_batch_trap_after_ownership_transfer = function(cg)
     })
     t.assert_not(ok)
     t.assert_str_contains(tostring(err), 'error while executing at wasm')
+    t.assert_not(counter:is_alive())
+    t.assert(wasm.close_session(session))
+end
+
+g.test_drop_queued_after_consume_does_not_revive_resource = function(cg)
+    local session = wasm.open_session(cg.module)
+    local selector = 'test:resources/counters@0.1.0::'
+    local counter = wasm.session_call(session, selector .. '[constructor]counter', 42)
+    local calls = {}
+    for i = 1, 500 do calls[i] = {selector .. 'peek', counter} end
+    local batch, consumed = fiber.channel(1), fiber.channel(1)
+    fiber.create(function()
+        batch:put({pcall(wasm.session_batch, session, calls)})
+    end)
+    fiber.create(function()
+        consumed:put({pcall(wasm.session_call, session, selector .. 'consume', counter)})
+    end)
+    local ok, released = pcall(counter.drop, counter)
+    t.assert(assert(batch:get(5))[1])
+    t.assert_equals(consumed:get(5), {true, 42})
+    t.assert(ok, tostring(released))
+    t.assert_equals(released, false)
     t.assert_not(counter:is_alive())
     t.assert(wasm.close_session(session))
 end

@@ -9,7 +9,9 @@ local child_path = fio.pathjoin(utils.get_test_dir(), 'lualib', 'lifecycle_wait_
 local g = t.group('lifecycle_wait', t.helpers.matrix({
     case = {'stats', 'concurrent_load', 'different_paths', 'failed_startup',
             'different_config', 'close_session', 'drop', 'drop_interpreter',
-            'drop_during_open', 'drop_with_saved_proxy'},
+            'drop_during_open', 'drop_with_saved_proxy', 'concurrent_sessions',
+            'mixed_startup', 'load_config_snapshot', 'cancel_startup',
+            'crossing_callbacks', 'run_startup', 'join_from_callback'},
 }))
 
 -- A blocked TX thread cannot run a timeout fiber in the same process.

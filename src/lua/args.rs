@@ -1,3 +1,4 @@
+use super::resource::{to_rmpv_with_instance_tracking, InstanceLease, LuaWasmResource};
 use crate::runtime::convert::to_rmpv;
 use mlua::prelude::*;
 use mlua::Value;
@@ -26,7 +27,7 @@ pub(super) fn parse_function_selector(value: Option<Value>) -> LuaResult<(Option
     Ok(split_function_selector(&selector))
 }
 
-pub(super) fn split_function_selector(selector: &str) -> (Option<String>, String) {
+fn split_function_selector(selector: &str) -> (Option<String>, String) {
     match selector.split_once("::") {
         Some((iface, func)) => (Some(iface.to_string()), func.to_string()),
         None => (None, selector.to_string()),
@@ -40,17 +41,23 @@ pub(super) fn parse_calls_table(value: Option<Value>) -> LuaResult<LuaTable> {
     }
 }
 
-pub(super) fn parse_batch_calls(lua: &Lua, calls_tbl: LuaTable) -> LuaResult<Vec<BatchCall>> {
-    let mut calls = Vec::new();
-    for pair in calls_tbl.sequence_values::<LuaValue>() {
-        let val = pair?;
-        let call_tbl = match val {
-            LuaValue::Table(table) => table,
+pub(super) fn parse_batch_calls(
+    lua: &Lua,
+    rows: LuaTable,
+    mut session: Option<(&InstanceLease, &mut Vec<LuaWasmResource>)>,
+) -> LuaResult<Vec<BatchCall>> {
+    let mut calls = Vec::with_capacity(rows.raw_len());
+    for row in rows.sequence_values::<LuaValue>() {
+        let row = match row? {
+            LuaValue::Table(row) => row,
+            other if session.is_some() => LuaTable::from_lua(other, lua)?,
             _ => return Err(conversion_error("table", "each call must be table")),
         };
-
-        let (interface, func) = match call_tbl.raw_get(1)? {
+        let (interface, func) = match row.raw_get(1)? {
             LuaValue::String(s) => split_function_selector(s.to_str()?.as_ref()),
+            _ if session.is_some() => {
+                return Err(LuaError::runtime("call function name must be a string"))
+            }
             _ => {
                 return Err(conversion_error(
                     "string",
@@ -59,19 +66,19 @@ pub(super) fn parse_batch_calls(lua: &Lua, calls_tbl: LuaTable) -> LuaResult<Vec
             }
         };
 
-        let mut args_vals = Vec::new();
-        for idx in 2..=call_tbl.raw_len() {
-            args_vals.push(call_tbl.raw_get(idx)?);
+        let len = row.raw_len();
+        let mut args = Vec::with_capacity(len.saturating_sub(1));
+        for idx in 2..=len {
+            let value = row.raw_get(idx)?;
+            args.push(match &mut session {
+                Some((instance, used)) => {
+                    to_rmpv_with_instance_tracking(lua, &value, instance, used)?
+                }
+                None => to_rmpv(lua, &value)?,
+            });
         }
-
-        let rmp_args = args_vals
-            .iter()
-            .map(|v| to_rmpv(lua, v))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        calls.push((interface, func, rmp_args));
+        calls.push((interface, func, args));
     }
-
     Ok(calls)
 }
 

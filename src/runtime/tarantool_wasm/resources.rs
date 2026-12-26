@@ -86,21 +86,22 @@ impl SessionResources {
         consumed: &mut Vec<(u64, ResourceAny)>,
     ) -> Result<Val> {
         let handle = decode_resource_handle(value)?;
-        let resource = match expected {
-            Type::Own(_) => {
-                let resource = self
-                    .values
-                    .remove(&handle.id)
-                    .ok_or_else(|| anyhow!("resource #{} is no longer available", handle.id))?;
-                consumed.push((handle.id, resource));
-                resource
-            }
-            Type::Borrow(_) => *self
-                .values
-                .get(&handle.id)
-                .ok_or_else(|| anyhow!("resource #{} is no longer available", handle.id))?,
-            _ => unreachable!(),
+        let (Type::Own(ty) | Type::Borrow(ty)) = expected else {
+            unreachable!()
         };
+        let std::collections::hash_map::Entry::Occupied(entry) = self.values.entry(handle.id)
+        else {
+            return Err(anyhow!("resource #{} is no longer available", handle.id));
+        };
+        // Reject mismatched types before taking ownership. Wasmtime's
+        // validation would run after argument rollback is no longer possible.
+        let resource = *entry.get();
+        if resource.ty() != *ty {
+            return Err(anyhow!("resource #{} has the wrong WIT type", handle.id));
+        }
+        if matches!(expected, Type::Own(_)) {
+            consumed.push(entry.remove_entry());
+        }
         Ok(Val::Resource(resource))
     }
 
@@ -127,15 +128,14 @@ impl SessionResources {
         &mut self,
         store: &mut Store<impl Send>,
         id: u64,
-    ) -> Result<()> {
-        let resource = self
-            .values
-            .remove(&id)
-            .ok_or_else(|| anyhow!("resource #{id} is no longer available"))?;
-        resource
-            .resource_drop_async(store)
-            .await
-            .map_err(Into::into)
+    ) -> Result<bool> {
+        // A previously queued call may have consumed this ID before Lua
+        // received its result and marked the handle as transferred.
+        let Some(resource) = self.values.remove(&id) else {
+            return Ok(false);
+        };
+        resource.resource_drop_async(store).await?;
+        Ok(true)
     }
 
     pub(super) async fn discard_outputs(&mut self, store: &mut Store<impl Send>, first: u64) {
@@ -214,26 +214,7 @@ impl ResourceDiscovery<'_> {
     ) {
         for (name, item) in instance_ty.exports(self.engine) {
             let index = self.component.get_export_index(Some(&parent), name);
-            match item.ty {
-                ComponentItem::Resource(_) => {
-                    if let Some(ty) =
-                        index.and_then(|index| self.instance.get_resource(&mut *self.store, index))
-                    {
-                        self.out.push(ResourceDescriptor {
-                            ty,
-                            interface: Some(namespace.to_string()),
-                            name: name.to_string(),
-                        });
-                    }
-                }
-                ComponentItem::ComponentInstance(nested) => {
-                    let Some(parent) = index else {
-                        continue;
-                    };
-                    self.collect_instance(&nested, parent, &format!("{namespace}/{name}"));
-                }
-                _ => {}
-            }
+            self.collect_item(item.ty, index, Some(namespace), name);
         }
     }
 }
@@ -309,6 +290,65 @@ mod tests {
     use wasmtime::component::Resource;
 
     #[test]
+    fn handle_round_trips_with_or_without_an_interface() -> Result<()> {
+        for (id, owned, interface, name) in [
+            (u64::MAX, false, Some("pkg:例/interface"), "счётчик"),
+            (1, true, None, ""),
+        ] {
+            let value = encode_resource_handle(id, owned, interface, name);
+            let handle = decode_resource_handle(&value)?;
+            assert_eq!((handle.id, handle.owned), (id, owned));
+            assert_eq!(handle.interface.as_deref(), interface);
+            assert_eq!(handle.resource, name);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_truncated_and_malformed_handles() {
+        let RmpvValue::Ext(tag, mut bytes) =
+            encode_resource_handle(1, true, Some("api"), "counter")
+        else {
+            unreachable!()
+        };
+        for len in 0..bytes.len() {
+            assert!(decode_resource_handle(&RmpvValue::Ext(tag, bytes[..len].to_vec())).is_err());
+        }
+        assert!(decode_resource_handle(&RmpvValue::Ext(tag + 1, bytes.clone())).is_err());
+        bytes.push(0);
+        assert!(decode_resource_handle(&RmpvValue::Ext(tag, bytes.clone())).is_err());
+        bytes.pop();
+        bytes[11] = 0xff;
+        assert!(decode_resource_handle(&RmpvValue::Ext(tag, bytes)).is_err());
+    }
+
+    #[test]
+    fn only_a_matching_owner_consumes_a_resource_and_rollback_restores_it() -> Result<()> {
+        let mut store = Store::new(&Engine::default(), ());
+        let resource = ResourceAny::try_from_resource(Resource::<()>::new_own(7), &mut store)?;
+        let mut resources = SessionResources {
+            next_id: 1,
+            values: HashMap::new(),
+            descriptors: Vec::new(),
+        };
+        let handle = resources.lift(resource);
+        let mut taken = Vec::new();
+        let wrong = Type::Own(ResourceType::host::<u8>());
+        assert!(resources.lower(&wrong, &handle, &mut taken).is_err());
+        resources.lower(&Type::Borrow(resource.ty()), &handle, &mut taken)?;
+        assert!(taken.is_empty());
+        let own = Type::Own(resource.ty());
+        resources.lower(&own, &handle, &mut taken)?;
+        assert!(resources.lower(&own, &handle, &mut taken).is_err());
+        assert_eq!(taken.len(), 1);
+        resources.restore(taken);
+        let rt = Builder::new_current_thread().build()?;
+        assert!(rt.block_on(resources.drop_resource(&mut store, 1))?);
+        assert!(!rt.block_on(resources.drop_resource(&mut store, 1))?);
+        Ok(())
+    }
+
+    #[test]
     fn failed_batch_discards_only_new_resources_without_reusing_ids() -> Result<()> {
         let mut store = Store::new(&Engine::default(), ());
         let mut resources = SessionResources {
@@ -327,7 +367,7 @@ mod tests {
         rt.block_on(resources.discard_outputs(&mut store, first_output));
         assert_eq!(resources.next_id(), first_output + 2);
         assert_eq!(resources.values.len(), 1);
-        rt.block_on(resources.drop_resource(&mut store, previous))?;
+        assert!(rt.block_on(resources.drop_resource(&mut store, previous))?);
         Ok(())
     }
 }

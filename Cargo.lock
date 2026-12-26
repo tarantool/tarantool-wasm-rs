@@ -1970,6 +1970,7 @@ dependencies = [
  "nix",
  "rmp-serde",
  "rmpv",
+ "rustix",
  "serde",
  "serde_json",
  "tarantool",

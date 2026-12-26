@@ -304,8 +304,10 @@ wasm.drop(module)
 
 The userdata methods `type()`, `owned()`, and `is_alive()` expose local handle
 metadata. `drop()` returns `true` when it releases a live handle and `false`
-after an earlier explicit drop. Lua garbage collection schedules a fallback
-drop, but applications should call `drop()` when release timing matters.
+after an earlier explicit drop or ownership transfer. When a trap resets a
+shared interpreter, `is_alive()` and `drop()` both return `false` for handles
+from the previous instance. Lua garbage collection schedules a fallback drop.
+Call `drop()` explicitly when release timing matters.
 
 Resources are instance-affine. Passing a handle to a function bound to another
 component instance raises an error before entering the component. Proxies for

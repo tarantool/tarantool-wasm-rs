@@ -54,7 +54,7 @@ impl<T> Dispatcher<T> {
         let (before, after) = self.workers.split_at(start);
         for worker in after.iter().chain(before) {
             // A worker waiting for this callback cannot service its queue.
-            if call_chain.contains(&worker.id) {
+            if super::super::reentrancy::target_is_active(call_chain, worker.id) {
                 continue;
             }
             eligible = true;
