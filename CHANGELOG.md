@@ -23,6 +23,9 @@ The bindings reject the reserved MessagePack marker `0xc1`. Lua callbacks
 require exactly one MessagePack value. `msgpack.to-json` rejects NaN and
 infinities instead of converting them to `null`.
 
+Database operations now reject malformed decimal, UUID and datetime
+extensions in MessagePack input. Encode UUIDs with `fixext16`.
+
 ### Fixes
 
 Concurrent loads with `interpreter = true` respect request order and

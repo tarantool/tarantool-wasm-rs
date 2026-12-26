@@ -44,11 +44,12 @@ fn copy_msgpack_value(tuple: u64, field: *const u8) -> Result<Vec<u8>, BoxError>
 
 impl box_tuple::Host for SyncWasmStates {
     async fn new(&mut self, data: Vec<u8>) -> Result<BoxTuple, BoxError> {
-        validate_array(&data)?;
+        let data = validate_array(data)?;
         let ptr = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
+                let data = data.on_tx()?;
                 let range = data.as_ptr_range();
                 // Tuple::from_slice assumes that box_tuple_new never returns null.
                 let ptr = unsafe {
@@ -198,12 +199,13 @@ impl box_tuple::Host for SyncWasmStates {
     }
 
     async fn update(&mut self, t: BoxTuple, expr: Vec<u8>) -> Result<BoxTuple, BoxError> {
-        validate_array(&expr)?;
+        let expr = validate_array(expr)?;
         let tuple = self.tuple_ptr(t)?;
         let ptr = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
+                let expr = expr.on_tx()?;
                 let ptr = unsafe {
                     ffi::tuple::box_tuple_update(
                         tuple as *mut _,
@@ -225,12 +227,13 @@ impl box_tuple::Host for SyncWasmStates {
     }
 
     async fn upsert(&mut self, t: BoxTuple, expr: Vec<u8>) -> Result<BoxTuple, BoxError> {
-        validate_array(&expr)?;
+        let expr = validate_array(expr)?;
         let tuple = self.tuple_ptr(t)?;
         let ptr = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
+                let expr = expr.on_tx()?;
                 let ptr = unsafe {
                     ffi::tuple::box_tuple_upsert(
                         tuple as *mut _,
@@ -304,12 +307,13 @@ impl box_tuple::Host for SyncWasmStates {
         key: Vec<u8>,
         key_def: KeyDef,
     ) -> Result<i32, BoxError> {
-        validate_array(&key)?;
+        let key = validate_array(key)?;
         let tuple = self.tuple_ptr(tuple)?;
         let key_def = self.key_def_ptr(key_def)?;
         self.executor()
             .execute(move || {
                 debug_assert_tx_thread();
+                let key = key.on_tx()?;
                 let mut key_size = 0;
                 let rc = unsafe {
                     ffi::tuple::box_key_def_validate_key(

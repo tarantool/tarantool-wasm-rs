@@ -116,6 +116,29 @@ pub mod session {
     }
 }
 
+pub mod msgpack {
+    use std::ffi::c_char;
+    use tarantool::ffi::datetime::datetime;
+
+    // Public box_decimal_t storage from module.h. The internal decimal_t
+    // used by the Rust crate can be smaller than Tarantool's native type.
+    #[repr(C)]
+    pub struct BoxDecimal([u64; 8]);
+
+    extern "C" {
+        pub fn box_decimal_mp_decode_data(
+            dec: *mut BoxDecimal,
+            data: *mut *const c_char,
+            size: u32,
+        ) -> *mut BoxDecimal;
+        pub fn tnt_datetime_unpack(
+            data: *mut *const c_char,
+            len: u32,
+            date: *mut datetime,
+        ) -> *mut datetime;
+    }
+}
+
 pub mod tuple {
     //! Tuple manipulation routines.
     use crate::ffi::types::{
