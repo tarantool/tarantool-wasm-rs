@@ -1,59 +1,39 @@
 use std::sync::Arc;
 
 use mlua::prelude::*;
-use mlua::Value;
 
 use super::resource::InstanceLease;
 use super::session::export_call;
 use super::task::{self, OnCancel};
+use crate::runtime::convert::pretty_type;
 use crate::runtime::tarantool_wasm::{
     tt_wasm_bind_instance, tt_wasm_export_names, WasmInstanceTarget,
 };
 
 /// Return a Lua table describing all exported functions of a module.
-pub(super) fn exports(lua: &Lua, module_uid: String) -> LuaResult<Value> {
-    match tt_wasm_export_names(module_uid) {
-        Ok(export_map) => {
-            let result = lua.create_table()?;
-
-            for (namespace, funcs) in export_map {
-                let func_table = lua.create_table()?;
-
-                for (func_name, info) in funcs {
-                    let entry = lua.create_table()?;
-
-                    let param_list = lua.create_table()?;
-                    for (i, (name, typ)) in info.params.iter().enumerate() {
-                        let pair = lua.create_table()?;
-                        pair.set(1, name.clone())?;
-                        pair.set(2, typ.clone())?;
-                        param_list.set(i + 1, pair)?;
-                    }
-
-                    let result_list = lua.create_table()?;
-                    for (i, typ) in info.results.iter().enumerate() {
-                        result_list.set(i + 1, typ.clone())?;
-                    }
-
-                    entry.set("params", param_list)?;
-                    entry.set("result", result_list)?;
-                    func_table.set(func_name, entry)?;
-                }
-
-                if namespace.is_empty() {
-                    for pair in func_table.pairs::<Value, Value>() {
-                        let (k, v) = pair?;
-                        result.set(k, v)?;
-                    }
-                } else {
-                    result.set(namespace, func_table)?;
-                }
-            }
-
-            Ok(LuaValue::Table(result))
+pub(super) fn exports(lua: &Lua, module_uid: String) -> LuaResult<LuaTable> {
+    let exports = tt_wasm_export_names(&module_uid).map_err(LuaError::external)?;
+    let result = lua.create_table()?;
+    for (namespace, funcs) in exports {
+        let target = if namespace.is_empty() {
+            result.clone()
+        } else {
+            let table = lua.create_table_with_capacity(0, funcs.len())?;
+            result.set(namespace, &table)?;
+            table
+        };
+        for (name, func) in funcs {
+            let entry = lua.create_table_with_capacity(0, 2)?;
+            let params = func
+                .params()
+                .map(|(name, ty)| [name.to_owned(), pretty_type(&ty)]);
+            let results = func.results().map(|ty| pretty_type(&ty));
+            entry.set("params", lua.create_sequence_from(params)?)?;
+            entry.set("result", lua.create_sequence_from(results)?)?;
+            target.set(name, entry)?;
         }
-        Err(e) => Err(mlua::Error::external(e)),
     }
+    Ok(result)
 }
 
 fn create_bound_export(
@@ -88,7 +68,7 @@ async fn bind(
     interpreter_exec: LuaFunction,
     interpreter_call: LuaFunction,
 ) -> LuaResult<LuaTable> {
-    let export_map = tt_wasm_export_names(module_uid.clone()).map_err(mlua::Error::external)?;
+    let export_map = tt_wasm_export_names(&module_uid).map_err(mlua::Error::external)?;
     let instance = InstanceLease::owned(
         tt_wasm_bind_instance(module_uid.clone())
             .await
@@ -98,20 +78,20 @@ async fn bind(
     let is_interpreter = matches!(instance.target(), WasmInstanceTarget::Interpreter(_));
     let proxy = lua.create_table()?;
     for (namespace, funcs) in export_map {
-        let interface = (!namespace.is_empty()).then_some(namespace.clone());
+        let interface = (!namespace.is_empty()).then_some(namespace);
         let target = if interface.is_some() {
-            lua.create_table()?
+            lua.create_table_with_capacity(0, funcs.len())?
         } else {
             proxy.clone()
         };
-        for func_name in funcs.into_keys() {
+        for (func_name, _) in funcs {
             let bound = create_bound_export(
                 lua,
                 Arc::clone(&instance),
                 interface.clone(),
                 func_name.clone(),
             )?;
-            target.set(func_name.clone(), bound.clone())?;
+            target.set(func_name.as_str(), &bound)?;
             if let Some((resource, member)) = resource_member(&func_name) {
                 let resource_table = match target.get(resource)? {
                     LuaValue::Table(table) => table,
@@ -129,7 +109,7 @@ async fn bind(
                 resource_table.set(member, bound)?;
             }
         }
-        if interface.is_some() {
+        if let Some(namespace) = interface {
             proxy.set(namespace, target)?;
         }
     }
