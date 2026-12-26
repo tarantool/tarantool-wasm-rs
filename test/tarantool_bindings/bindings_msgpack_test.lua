@@ -23,6 +23,21 @@ local path =
                  "wasm_component_test",  test_group, "python", "adder.wasm")
 local m = wasm.load(path)
 
+local invalid = t.group('bindings_msgpack_invalid')
+
+invalid.test_rejects_non_finite_numbers = function()
+    for _, data in ipairs({
+        {0xca, 0x7f, 0xc0, 0, 0}, -- float32 NaN
+        {0x91, 0xcb, 0xff, 0xf0, 0, 0, 0, 0, 0, 0}, -- [-infinity]
+        {0x81, 0xa1, 0x61, 0xca, 0x7f, 0x80, 0, 0}, -- {a = +infinity}
+    }) do
+        local result = wasm.call(m, 't-decode', data)
+        t.assert_equals(result[1], false)
+        t.assert_equals(result[2].code, box.error.ILLEGAL_PARAMS)
+        t.assert_str_contains(result[2].message, 'non-finite')
+    end
+end
+
 g.test_encode_decode = function(cg)
     local tup = cg.params.data
 

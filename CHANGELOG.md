@@ -19,6 +19,10 @@ immediately in any fiber if all workers are busy.
 If another fiber is waiting in `wasm.join`, `wasm.cancel` returns `true`
 immediately and leaves the result to that fiber.
 
+The bindings reject the reserved MessagePack marker `0xc1`. Lua callbacks
+require exactly one MessagePack value. `msgpack.to-json` rejects NaN and
+infinities instead of converting them to `null`.
+
 ### Fixes
 
 Concurrent loads with `interpreter = true` respect request order and

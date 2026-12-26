@@ -6,6 +6,7 @@ use crate::bindings::tarantool::tarantool::box_tuple;
 use crate::bindings::tarantool::tarantool::types::{
     BoxError, BoxTuple, KeyDef, TupleField, TupleFormat,
 };
+use crate::bindings::types::msgpack_value_len;
 use crate::bindings::TupleIteratorImpl;
 use crate::ffi;
 use crate::runtime::tarantool_wasm::SyncWasmStates;
@@ -36,10 +37,9 @@ fn copy_msgpack_value(tuple: u64, field: *const u8) -> Result<Vec<u8>, BoxError>
     }
 
     let remaining = unsafe { std::slice::from_raw_parts(field, end - field_start) };
-    let mut cursor = std::io::Cursor::new(remaining);
-    rmpv::decode::read_value(&mut cursor)
+    let len = msgpack_value_len(remaining)
         .map_err(|err| unknown_error(format!("invalid tuple field MessagePack: {err}")))?;
-    Ok(remaining[..cursor.position() as usize].to_vec())
+    Ok(remaining[..len].to_vec())
 }
 
 impl box_tuple::Host for SyncWasmStates {

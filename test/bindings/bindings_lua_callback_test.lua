@@ -69,6 +69,20 @@ g.test_guest_calls_lua_http_handler = function(cg)
     t.assert_ge(after.tx_wait.count, before.tx_wait.count + 1)
 end
 
+g.test_invalid_payload_does_not_invoke_callback = function(cg)
+    local calls = 0
+    wasm.register_callback('http-handler', function()
+        calls = calls + 1
+    end)
+
+    for _, payload in ipairs({{0x01, 0x02}, {0x01, 0xc1}, {0x91, 0xc1}}) do
+        local result = cg.first.invoke('http-handler', payload)
+        t.assert_equals(result[1], false)
+        t.assert_str_contains(result[2], 'invalid MessagePack callback payload')
+    end
+    t.assert_equals(calls, 0)
+end
+
 g.test_callback_replacement = function(cg)
     -- Handler resources may exist before the Lua closure is registered.
     t.assert_equals(cg.first.acquire('http-handler')[1], true)

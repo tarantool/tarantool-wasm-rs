@@ -12,6 +12,7 @@ use std::{
 
 use crate::bindings::docs::adder::lua_callback;
 use crate::bindings::helpers::debug_assert_tx_thread;
+use crate::bindings::types::validate_msgpack_value;
 use crate::bindings::LuaCallbackHandler;
 use crate::runtime::convert::{
     msgpack_bytes_to_rmpv, rmpv_to_msgpack_bytes, rmpv_to_tarantool_msgpack_bytes,
@@ -258,6 +259,11 @@ impl lua_callback::HostHandler for SyncWasmStates {
                 .name
                 .clone()
         };
+        // rmpv accepts a valid prefix and treats reserved 0xc1 as nil.
+        // Reject malformed requests before dispatching any Lua work to TX.
+        validate_msgpack_value(&payload)
+            .inspect_err(|_| metrics::observe_conversion_error("callback_request"))
+            .map_err(|err| format!("invalid MessagePack callback payload: {err}"))?;
         let canceled = Arc::new(AtomicBool::new(false));
         let _cancel_on_drop = CallbackCancellation {
             canceled: Arc::clone(&canceled),

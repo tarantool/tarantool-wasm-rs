@@ -13,9 +13,20 @@ enum ValueKind {
 struct Scanner<'a> {
     data: &'a [u8],
     position: usize,
+    non_finite: bool,
+    reserved: bool,
 }
 
-impl Scanner<'_> {
+impl<'a> Scanner<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            position: 0,
+            non_finite: false,
+            reserved: false,
+        }
+    }
+
     fn read_u8(&mut self) -> Option<u8> {
         let value = *self.data.get(self.position)?;
         self.position += 1;
@@ -68,26 +79,31 @@ impl Scanner<'_> {
                 self.skip(len)?;
                 (ValueKind::Other, 0)
             }
-            0xc7 => {
-                let len = u64::from(self.read_u8()?).checked_add(1)?;
-                self.skip(len)?;
+            0xc7..=0xc9 | 0xd4..=0xd8 => {
+                let len = match marker {
+                    0xc7 => u64::from(self.read_u8()?),
+                    0xc8 => u64::from(self.read_u16()?),
+                    0xc9 => u64::from(self.read_u32()?),
+                    _ => 1 << (marker - 0xd4),
+                };
+                self.skip(len + 1)?;
                 (ValueKind::Other, 0)
             }
-            0xc8 => {
-                let len = u64::from(self.read_u16()?).checked_add(1)?;
-                self.skip(len)?;
+            0xca => {
+                let value = f32::from_bits(self.read_u32()?);
+                self.non_finite |= !value.is_finite();
                 (ValueKind::Other, 0)
             }
-            0xc9 => {
-                let len = u64::from(self.read_u32()?).checked_add(1)?;
-                self.skip(len)?;
+            0xcb => {
+                let bytes = self.take(8)?.try_into().ok()?;
+                self.non_finite |= !f64::from_be_bytes(bytes).is_finite();
                 (ValueKind::Other, 0)
             }
-            0xca | 0xce | 0xd2 => {
+            0xce | 0xd2 => {
                 self.skip(4)?;
                 (ValueKind::Other, 0)
             }
-            0xcb | 0xcf | 0xd3 => {
+            0xcf | 0xd3 => {
                 self.skip(8)?;
                 (ValueKind::Other, 0)
             }
@@ -99,41 +115,23 @@ impl Scanner<'_> {
                 self.skip(2)?;
                 (ValueKind::Other, 0)
             }
-            0xd4 => {
-                self.skip(2)?;
-                (ValueKind::Other, 0)
-            }
-            0xd5 => {
-                self.skip(3)?;
-                (ValueKind::Other, 0)
-            }
-            0xd6 => {
-                self.skip(5)?;
-                (ValueKind::Other, 0)
-            }
-            0xd7 => {
-                self.skip(9)?;
-                (ValueKind::Other, 0)
-            }
-            0xd8 => {
-                self.skip(17)?;
-                (ValueKind::Other, 0)
-            }
             0xdc => (ValueKind::Array, u64::from(self.read_u16()?)),
             0xdd => (ValueKind::Array, u64::from(self.read_u32()?)),
             0xde => (ValueKind::Map, u64::from(self.read_u16()?) * 2),
             0xdf => (ValueKind::Map, u64::from(self.read_u32()?) * 2),
-            0xc1 => return None,
+            0xc1 => {
+                self.reserved = true;
+                return None;
+            }
         };
         Some(result)
     }
 }
 
-fn scan_value(data: &[u8]) -> Option<(ValueKind, usize)> {
-    let mut scanner = Scanner { data, position: 0 };
+fn scan_value(scanner: &mut Scanner<'_>) -> Option<ValueKind> {
     let (root_kind, root_children) = scanner.read_marker()?;
     if root_children == 0 {
-        return Some((root_kind, scanner.position));
+        return Some(root_kind);
     }
 
     let mut remaining = [0_u64; FAST_SCAN_MAX_DEPTH];
@@ -158,20 +156,14 @@ fn scan_value(data: &[u8]) -> Option<(ValueKind, usize)> {
             }
             depth -= 1;
             if depth == 0 {
-                return Some((root_kind, scanner.position));
+                return Some(root_kind);
             }
         }
     }
 }
 
-fn read_complete_value<'a>(
-    data: &'a [u8],
-    empty_message: &str,
-) -> Result<rmpv::ValueRef<'a>, String> {
-    if data.is_empty() {
-        return Err(empty_message.to_string());
-    }
-
+/// Retain rmpv's depth limit and diagnostics on the slow path.
+fn read_prefix(data: &[u8]) -> Result<(rmpv::ValueRef<'_>, usize), String> {
     let mut cursor = Cursor::new(data);
     let value = read_value_ref(&mut cursor).map_err(|_| {
         let mut owning_cursor = Cursor::new(data);
@@ -180,59 +172,89 @@ fn read_complete_value<'a>(
             Ok(_) => "Invalid MsgPack data: borrowed decoder rejected valid data".to_string(),
         }
     })?;
-    if cursor.position() != data.len() as u64 {
-        return Err("Trailing bytes after MsgPack value".to_string());
-    }
-    Ok(value)
+    Ok((value, cursor.position() as usize))
 }
 
-fn scan_complete_value(data: &[u8], empty_message: &str) -> Result<Option<ValueKind>, String> {
+fn scan_prefix(data: &[u8]) -> Result<(ValueKind, Scanner<'_>), String> {
+    let mut scanner = Scanner::new(data);
+    if let Some(kind) = scan_value(&mut scanner) {
+        return Ok((kind, scanner));
+    }
+    if scanner.reserved {
+        return Err("Invalid MsgPack data: reserved marker 0xc1".into());
+    }
+    // rmpv treats reserved marker 0xc1 as nil. Once the decoder has
+    // established the boundary, check the markers without a depth stack.
+    let (value, len) = read_prefix(data)?;
+    scanner.position = 0;
+    while scanner.position < len {
+        scanner
+            .read_marker()
+            .ok_or("Invalid MsgPack data: reserved marker 0xc1")?;
+    }
+    let kind = match value {
+        rmpv::ValueRef::Array(_) => ValueKind::Array,
+        rmpv::ValueRef::Map(_) => ValueKind::Map,
+        _ => ValueKind::Other,
+    };
+    Ok((kind, scanner))
+}
+
+/// Returns the length of the first value, allowing more tuple fields to follow.
+pub(crate) fn msgpack_value_len(data: &[u8]) -> Result<usize, String> {
+    scan_prefix(data).map(|(_, scanner)| scanner.position)
+}
+
+fn scan_complete_value<'a>(
+    data: &'a [u8],
+    empty_message: &str,
+) -> Result<(ValueKind, Scanner<'a>), String> {
     if data.is_empty() {
         return Err(empty_message.to_string());
     }
-    let Some((kind, position)) = scan_value(data) else {
-        return Ok(None);
-    };
-    if position != data.len() {
+    let (kind, scanner) = scan_prefix(data)?;
+    if scanner.position != data.len() {
         return Err("Trailing bytes after MsgPack value".to_string());
     }
-    Ok(Some(kind))
+    Ok((kind, scanner))
 }
 
 pub fn validate_msgpack_value(data: &[u8]) -> Result<(), String> {
-    match scan_complete_value(data, "MessagePack data is empty")? {
-        Some(_) => Ok(()),
-        None => read_complete_value(data, "MessagePack data is empty").map(|_| ()),
+    scan_complete_value(data, "MessagePack data is empty").map(|_| ())
+}
+
+pub(crate) fn validate_json_input(data: &[u8]) -> Result<(), String> {
+    let (_, scanner) = scan_complete_value(data, "MessagePack data is empty")?;
+    // serde_json::Value silently converts NaN and infinities to null.
+    if scanner.non_finite {
+        return Err("JSON cannot represent non-finite numbers".to_string());
     }
+    Ok(())
 }
 
 pub fn validate_msgpack_array(data: &[u8]) -> Result<(), String> {
-    if scan_complete_value(data, "Tuple data is empty")? == Some(ValueKind::Array) {
+    let (kind, _) = scan_complete_value(data, "Tuple data is empty")?;
+    if kind == ValueKind::Array {
         return Ok(());
     }
-    match read_complete_value(data, "Tuple data is empty")? {
-        rmpv::ValueRef::Array(_) => Ok(()),
-        other => Err(format!(
-            "Expected MsgPack array, got {:?}",
-            other.to_owned()
-        )),
-    }
+    let (other, _) = read_prefix(data)?;
+    Err(format!(
+        "Expected MsgPack array, got {:?}",
+        other.to_owned()
+    ))
 }
 
 pub fn validate_msgpack_map(data: &[u8]) -> Result<(), String> {
-    if scan_complete_value(data, "Map data is empty")? == Some(ValueKind::Map) {
+    if scan_complete_value(data, "Map data is empty")?.0 == ValueKind::Map {
         return Ok(());
     }
-    match read_complete_value(data, "Map data is empty")? {
-        rmpv::ValueRef::Map(_) => Ok(()),
-        other => Err(format!("Expected MsgPack map, got {:?}", other.to_owned())),
-    }
+    let (other, _) = read_prefix(data)?;
+    Err(format!("Expected MsgPack map, got {:?}", other.to_owned()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{scan_value, validate_msgpack_array, validate_msgpack_map, validate_msgpack_value};
-    use std::io::Cursor;
+    use super::*;
 
     fn minimal_value_for_marker(marker: u8) -> Option<Vec<u8>> {
         let mut data = vec![marker];
@@ -301,6 +323,43 @@ mod tests {
     }
 
     #[test]
+    fn rejects_reserved_markers_but_allows_payload_bytes() {
+        // Both rmpv decoders accept 0xc1 as nil, including in nested values.
+        assert!(validate_msgpack_value(&[0xc1]).is_err());
+        assert!(validate_msgpack_array(&[0x91, 0xc1]).is_err());
+        assert!(validate_msgpack_map(&[0x81, 0x01, 0xc1]).is_err());
+        assert!(validate_msgpack_value(&[0xc4, 0x01, 0xc1]).is_ok());
+        assert!(validate_msgpack_value(&[0xd4, 0x01, 0xc1]).is_ok());
+    }
+
+    #[test]
+    fn scans_only_the_first_value_even_beyond_the_fast_depth_limit() {
+        for depth in [1, FAST_SCAN_MAX_DEPTH + 1] {
+            let mut data = vec![0x91; depth];
+            data.extend_from_slice(&[0xc0, 0xc1]);
+            assert_eq!(msgpack_value_len(&data).unwrap(), depth + 1);
+            assert!(validate_msgpack_array(&data).is_err());
+
+            data.truncate(depth);
+            assert!(msgpack_value_len(&data).is_err());
+            data.push(0xc1);
+            assert!(msgpack_value_len(&data).is_err());
+            assert!(validate_msgpack_array(&data).is_err());
+        }
+    }
+
+    #[test]
+    fn non_finite_numbers_are_only_rejected_for_json() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.25] {
+            let mut data = vec![0x91; FAST_SCAN_MAX_DEPTH + 1];
+            data.push(0xcb);
+            data.extend_from_slice(&value.to_be_bytes());
+            assert!(validate_msgpack_array(&data).is_ok());
+            assert_eq!(validate_json_input(&data).is_ok(), value.is_finite());
+        }
+    }
+
+    #[test]
     fn validates_exactly_one_complete_array() {
         assert!(validate_msgpack_array(&[0x92, 0x01, 0x02]).is_ok());
         assert!(validate_msgpack_array(&[]).is_err());
@@ -324,9 +383,10 @@ mod tests {
             let Some(data) = minimal_value_for_marker(marker) else {
                 continue;
             };
-            let (_, position) = scan_value(&data)
+            let mut scanner = Scanner::new(&data);
+            scan_value(&mut scanner)
                 .unwrap_or_else(|| panic!("fast scanner rejected marker 0x{marker:02x}"));
-            assert_eq!(position, data.len(), "marker 0x{marker:02x}");
+            assert_eq!(scanner.position, data.len(), "marker 0x{marker:02x}");
 
             let mut remaining = data.as_slice();
             rmpv::decode::read_value_ref(&mut remaining).unwrap();
@@ -339,7 +399,6 @@ mod tests {
         let mut cases = vec![
             vec![],
             vec![0xc0],
-            vec![0xc1],
             vec![0x01],
             vec![0xa1, b'a'],
             vec![0xa1, 0xff],
