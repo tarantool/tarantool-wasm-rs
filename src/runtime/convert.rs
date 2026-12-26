@@ -7,6 +7,7 @@ mod msgpack;
 mod types;
 
 pub use lua::{from_rmpv, to_rmpv};
+pub(crate) use lua::{from_rmpv_with_ext, to_rmpv_with_userdata};
 pub(crate) use msgpack::rmpv_to_tarantool_msgpack_bytes;
 pub use msgpack::{msgpack_bytes_to_rmpv, rmpv_to_msgpack_bytes};
 pub use types::pretty_type;

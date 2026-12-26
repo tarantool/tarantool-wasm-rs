@@ -26,6 +26,35 @@ g.after_each(function(cg)
     end
 end)
 
+g.test_large_integers_round_trip_without_rounding = function(cg)
+    cg.module = wasm.load(fio.pathjoin(utils.get_test_dir(), 'lualib',
+        'wasm_component_test', 'export_test', 'c', 'adder.component.wasm'))
+    local proxy = wasm.bind(cg.module)
+    local session = wasm.open_session(cg.module)
+    for _, case in ipairs({
+        {'t-s64', -9007199254740993LL},
+        {'t-s64', -9223372036854775807LL},
+        {'t-u64', 9007199254740993ULL},
+        {'t-u64', 9223372036854775807ULL},
+        {'t-u64', 18446744073709551615ULL},
+    }) do
+        local name, value = unpack(case)
+        local function check(actual)
+            t.assert_equals(type(actual), 'cdata')
+            t.assert_equals(actual, value)
+        end
+        check(wasm.call(cg.module, name, value))
+        check(proxy[name](value))
+        check(wasm.session_call(session, name, value))
+        if name == 't-u64' then
+            check(proxy['t-record']({x = value, y = 'test'}).x)
+        end
+    end
+    t.assert_equals(type(proxy['t-s64'](-9007199254740991)), 'number')
+    t.assert_equals(type(proxy['t-u64'](9007199254740991)), 'number')
+    t.assert(wasm.close_session(session))
+end
+
 g.test_bound_and_explicit_sessions_keep_independent_state = function(cg)
     local path = fio.pathjoin(utils.get_test_dir(), 'lualib', 'wasm_component_test',
                               'session_test', 'adder.wasm')

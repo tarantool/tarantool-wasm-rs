@@ -22,6 +22,14 @@ fn rmpv_to_lua_via_msgpack(lua: &mlua::Lua, val: &rmpv::Value) -> mlua::Result<m
 
 /// Convert a [`mlua::Value`] into an [`rmpv::Value`].
 pub fn to_rmpv(lua: &mlua::Lua, val: &mlua::Value) -> Result<rmpv::Value, mlua::Error> {
+    to_rmpv_with_userdata(lua, val, &mut |_| Ok(None))
+}
+
+pub(crate) fn to_rmpv_with_userdata(
+    lua: &mlua::Lua,
+    val: &mlua::Value,
+    userdata: &mut impl FnMut(&mlua::AnyUserData) -> mlua::Result<Option<rmpv::Value>>,
+) -> mlua::Result<rmpv::Value> {
     use mlua::Value::*;
     Ok(match val {
         Nil => rmpv::Value::Nil,
@@ -34,33 +42,55 @@ pub fn to_rmpv(lua: &mlua::Lua, val: &mlua::Value) -> Result<rmpv::Value, mlua::
         }
         Table(t) => {
             // Try array-style first, fallback to map
-            let is_array = t.clone().pairs::<mlua::Value, mlua::Value>().all(|p| {
+            // Inspect keys without allocating Lua handles for the values.
+            let is_array = t.pairs::<mlua::Value, bool>().all(|p| {
                 p.map(|(k, _)| matches!(k, mlua::Value::Integer(_)))
                     .unwrap_or(false)
             });
 
             if is_array {
-                let mut vec = Vec::new();
-                for pair in t.clone().sequence_values::<mlua::Value>() {
+                let mut vec = Vec::with_capacity(t.raw_len());
+                for pair in t.sequence_values::<mlua::Value>() {
                     let v = pair?;
-                    vec.push(to_rmpv(lua, &v)?);
+                    vec.push(to_rmpv_with_userdata(lua, &v, userdata)?);
                 }
                 rmpv::Value::Array(vec)
             } else {
                 let mut map = Vec::new();
-                for pair in t.clone().pairs::<mlua::Value, mlua::Value>() {
+                for pair in t.pairs::<mlua::Value, mlua::Value>() {
                     let (k, v) = pair?;
-                    map.push((to_rmpv(lua, &k)?, to_rmpv(lua, &v)?));
+                    map.push((
+                        to_rmpv_with_userdata(lua, &k, userdata)?,
+                        to_rmpv_with_userdata(lua, &v, userdata)?,
+                    ));
                 }
                 rmpv::Value::Map(map)
             }
         }
+        UserData(data) => match userdata(data)? {
+            Some(value) => value,
+            None => lua_value_to_rmpv_via_msgpack(lua, val)?,
+        },
         other => lua_value_to_rmpv_via_msgpack(lua, other)?,
     })
 }
 
+// LuaJIT pushes integers as doubles. Preserve larger values as Tarantool cdata.
+fn lua_number_integer(i: &rmpv::Integer) -> Option<i64> {
+    const MAX_SAFE: u64 = (1 << 53) - 1;
+    i.as_i64().filter(|value| value.unsigned_abs() <= MAX_SAFE)
+}
+
 /// Convert a [`rmpv::Value`] into a Lua value using the provided [`mlua::Lua`] state.
 pub fn from_rmpv(lua: &mlua::Lua, val: &rmpv::Value) -> mlua::Result<mlua::Value> {
+    from_rmpv_with_ext(lua, val, &|_| Ok(None))
+}
+
+pub(crate) fn from_rmpv_with_ext(
+    lua: &mlua::Lua,
+    val: &rmpv::Value,
+    extension: &impl Fn(&rmpv::Value) -> mlua::Result<Option<mlua::Value>>,
+) -> mlua::Result<mlua::Value> {
     use mlua::Value as LV;
     use rmpv::Value::*;
 
@@ -68,7 +98,7 @@ pub fn from_rmpv(lua: &mlua::Lua, val: &rmpv::Value) -> mlua::Result<mlua::Value
         Nil => LV::Nil,
         Boolean(b) => LV::Boolean(*b),
         Integer(i) => {
-            if let Some(value) = i.as_i64() {
+            if let Some(value) = lua_number_integer(i) {
                 LV::Integer(value)
             } else {
                 rmpv_to_lua_via_msgpack(lua, val)?
@@ -79,19 +109,49 @@ pub fn from_rmpv(lua: &mlua::Lua, val: &rmpv::Value) -> mlua::Result<mlua::Value
         String(s) => LV::String(lua.create_string(s.as_str().unwrap_or(""))?),
         Binary(bytes) => LV::String(lua.create_string(bytes)?),
         Array(arr) => {
-            let seq = arr
-                .iter()
-                .map(|v| from_rmpv(lua, v))
-                .collect::<mlua::Result<Vec<_>>>()?;
-            LV::Table(lua.create_sequence_from(seq)?)
-        }
-        Map(map) => {
-            let tbl = lua.create_table()?;
-            for (k, v) in map {
-                tbl.set(from_rmpv(lua, k)?, from_rmpv(lua, v)?)?;
+            let tbl = lua.create_table_with_capacity(arr.len(), 0)?;
+            for (i, v) in arr.iter().enumerate() {
+                tbl.raw_set(i + 1, from_rmpv_with_ext(lua, v, extension)?)?;
             }
             LV::Table(tbl)
         }
-        Ext(_, _) => rmpv_to_lua_via_msgpack(lua, val)?,
+        Map(map) => {
+            let tbl = lua.create_table_with_capacity(0, map.len())?;
+            for (k, v) in map {
+                tbl.raw_set(
+                    from_rmpv_with_ext(lua, k, extension)?,
+                    from_rmpv_with_ext(lua, v, extension)?,
+                )?;
+            }
+            LV::Table(tbl)
+        }
+        Ext(_, _) => match extension(val)? {
+            Some(value) => value,
+            None => rmpv_to_lua_via_msgpack(lua, val)?,
+        },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_safe_integers_use_lua_numbers() {
+        let boundary = 1_i64 << 53;
+        for n in [-boundary + 1, 0, boundary - 1] {
+            assert_eq!(lua_number_integer(&n.into()), Some(n));
+        }
+        for n in [
+            i64::MIN,
+            -boundary - 1,
+            -boundary,
+            boundary,
+            boundary + 1,
+            i64::MAX,
+        ] {
+            assert_eq!(lua_number_integer(&n.into()), None);
+        }
+        assert_eq!(lua_number_integer(&u64::MAX.into()), None);
+    }
 }

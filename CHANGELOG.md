@@ -6,7 +6,8 @@
 
 Calls reject integers outside the declared WIT range. Session calls now
 reject unexpected payloads for unit variants. Pass `{none = true}` for a
-case named `none`.
+case named `none`. Lua receives integers of magnitude `2^53` or greater
+as LuaJIT cdata, even inside tables.
 
 ### Fixes
 
