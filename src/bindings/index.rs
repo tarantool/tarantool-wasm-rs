@@ -2,6 +2,7 @@ use crate::bindings::error::map_tarantool_error;
 use crate::bindings::helpers::{debug_assert_tx_thread, unknown_error, validate_array};
 use crate::bindings::tarantool::tarantool::index;
 use crate::bindings::tarantool::tarantool::types::{BoxError, BoxTuple, Index, IteratorType};
+use crate::bindings::ttbox::lookup_result;
 use crate::bindings::types::convert_iterator_type;
 use crate::bindings::IndexIteratorImpl;
 use crate::runtime::tarantool_wasm::SyncWasmStates;
@@ -217,12 +218,14 @@ impl index::HostIterator for SyncWasmStates {
                 // SAFETY: Wasmtime serializes host resource calls and the
                 // resource table cannot be mutated while this call is pending.
                 let iter = unsafe { &mut *iter_ptr.get() };
-                Ok(iter
-                    .inner
-                    .as_mut()
-                    .expect("live iterator has an inner value")
-                    .next()
-                    .map(tuple_into_ptr))
+                tarantool::error::clear_error();
+                lookup_result(
+                    iter.inner
+                        .as_mut()
+                        .expect("live iterator has an inner value")
+                        .next()
+                        .map(tuple_into_ptr),
+                )
             })
             .await?;
         ptr.map(|ptr| self.register_tuple(ptr)).transpose()

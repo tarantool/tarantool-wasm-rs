@@ -57,6 +57,8 @@ Named pipes no longer block unrelated component loads.
 `outer/inner::get`. `wasm.exports` and `wasm.bind` now expose interfaces
 such as `wasimath`.
 
+Index iterators now report read errors instead of silently ending a scan.
+
 ### Performance
 
 Wasmtime engines initialize on demand. Stateless workers start in

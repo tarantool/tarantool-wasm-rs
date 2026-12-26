@@ -22,7 +22,7 @@ local wasm = require('wasm')
 local component = fio.pathjoin(assert(os.getenv('WASM_REPO')),
     'test/tarantool_bindings/wasm_component_test/bindings_pipe_txn_test/python/adder.wasm')
 local m
-if scenario ~= 'run' then m = wasm.load(component) end
+if scenario ~= 'run' and scenario ~= 'iterator_error' then m = wasm.load(component) end
 local space = box.schema.space.create('pipe_txn', {engine = engine})
 assert(space.engine == engine)
 if engine == 'vinyl' then assert(not box.cfg.memtx_use_mvcc_engine) end
@@ -76,7 +76,24 @@ local function wait_cleanup()
     assert(no_transaction_fibers(), 'transaction fiber leaked')
 end
 
-if scenario == 'space_lookup_conflict' then
+if scenario == 'iterator_error' then
+    -- The index iterator guest scans tester.primary and prints any error.
+    space:rename('tester')
+    space:insert({1, 'a'})
+    box.snapshot()
+    local output = fio.pathjoin(os.getenv('WASM_TXN_WORKDIR'), 'iterator.txt')
+    local iterator = wasm.load(fio.pathjoin(os.getenv('WASM_REPO'),
+        'test/tarantool_bindings/wasm_component_test/bindings_index_iterator_test/adder.wasm'),
+        {stdout = output})
+    -- Vinyl opens the cursor without I/O. The first next() reads the page.
+    box.error.injection.set('ERRINJ_VY_READ_PAGE', true)
+    assert(wasm.join(wasm.run(iterator)))
+    box.error.injection.set('ERRINJ_VY_READ_PAGE', false)
+    local file = assert(io.open(output, 'r'))
+    local result = file:read('*a')
+    file:close()
+    assert(result:find('vinyl page read', 1, true), 'expected iterator read error, got ' .. result)
+elseif scenario == 'space_lookup_conflict' then
     local p = start()
     command(p, 'BEGIN', 'begin')
     command(p, 'SPACE_LOOKUP', 'space-found')
