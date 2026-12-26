@@ -35,19 +35,21 @@ pub(super) struct ModuleExecution {
 }
 
 impl ModuleExecution {
-    async fn load(path: PathBuf, config: WasmConfig) -> Result<Self> {
+    async fn load(path: PathBuf, config: Arc<WasmConfig>) -> Result<Self> {
         let key = ComponentKey {
             path,
             use_fuel: config.max_instructions.is_some(),
             precompiled: config.precompiled,
         };
-        let instance_pre = ComponentLoader::load(key, config.interpreter).await?;
+        let ready = ComponentLoader::load(key, config.interpreter)?;
+        let export_cache = Arc::new(ExportCache::default());
+        let instance_pre = ready.wait_for_startup().await?;
         lifecycle::ensure_running()?;
         Ok(Self {
             instance_pre,
             fuel: config.max_instructions,
-            config: Arc::new(config),
-            export_cache: Arc::new(ExportCache::default()),
+            config,
+            export_cache,
         })
     }
 
@@ -205,7 +207,7 @@ impl Drop for InterpreterStartup {
 
 /// Load a WebAssembly component from disk and register it in the runtime,
 /// returning a unique module identifier.
-pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<String> {
+pub async fn tt_wasm_load_module(path: String, config: Arc<WasmConfig>) -> Result<String> {
     lifecycle::ensure_running()?;
     // Pin the working directory before yielding. Keep trailing "/." and other
     // path components intact for the loader to validate against the filesystem.
@@ -238,7 +240,7 @@ pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Str
                 .get(&path_key)
                 .cloned();
             if let Some(existing) = existing {
-                if *existing.execution.config != config {
+                if existing.execution.config != config {
                     return Err(anyhow!(
                         "interpreter `{path_key}` already loaded with a different config"
                     ));
