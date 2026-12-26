@@ -93,6 +93,29 @@ if scenario == 'iterator_error' then
     local result = file:read('*a')
     file:close()
     assert(result:find('vinyl page read', 1, true), 'expected iterator read error, got ' .. result)
+
+    -- Cancel while next() is suspended in Vinyl. The queued job must retain
+    -- the iterator after the guest's resource table has been destroyed.
+    local function stats() return space.index.primary:stat().disk.iterator end
+    local function wait_until(condition)
+        local deadline = fiber.clock() + 10
+        while not condition() do
+            assert(fiber.clock() < deadline, 'timed out waiting for Vinyl iterator')
+            fiber.sleep(0.001)
+        end
+    end
+    local before = stats()
+    box.error.injection.set('ERRINJ_VY_READ_PAGE_DELAY', true)
+    local ok, err = pcall(function()
+        local p = wasm.pipe.spawn(iterator)
+        wait_until(function() return stats().lookup > before.lookup end)
+        assert(p:cancel())
+        local joined, reason = pcall(p.join, p, {timeout_ms = 5000})
+        assert(not joined and tostring(reason):match('canceled'), tostring(reason))
+    end)
+    box.error.injection.set('ERRINJ_VY_READ_PAGE_DELAY', false)
+    assert(ok, err)
+    wait_until(function() return stats().get.rows > before.get.rows end)
 elseif scenario == 'space_lookup_conflict' then
     local p = start()
     command(p, 'BEGIN', 'begin')

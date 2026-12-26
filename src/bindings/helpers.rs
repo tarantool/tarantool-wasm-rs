@@ -1,9 +1,11 @@
 use crate::bindings::tarantool::tarantool::types::BoxError;
 use crate::bindings::types::{check_extensions, validate_msgpack_array, validate_msgpack_map};
 use crate::ffi::msgpack;
+use crate::runtime::tarantool_wasm::SyncWasmStates;
 
 use std::mem::MaybeUninit;
 use tarantool::error::TarantoolErrorCode;
+use wasmtime::component::Resource;
 
 /// Assert that a Tarantool API requiring TX state is called from the TX thread.
 ///
@@ -107,4 +109,34 @@ fn validate_extension(marker: u8, tag: u8, bytes: &[u8]) -> Result<(), &'static 
 
 pub fn validate_map(data: &[u8]) -> Result<(), BoxError> {
     validate_msgpack_map(data).map_err(illegal_params)
+}
+
+impl SyncWasmStates {
+    pub(super) async fn with_iterator<T: Default + Send + 'static, R: Send + 'static>(
+        &mut self,
+        resource: &Resource<T>,
+        task: impl FnOnce(&mut T) -> R + Send + 'static,
+    ) -> Result<R, BoxError> {
+        let executor = self.executor();
+        let slot = self
+            .state
+            .get_mut()
+            .map_err(|_| state_lock_poisoned())?
+            .table
+            .get_mut(resource)
+            .map_err(|err| unknown_error(format!("resource error: {err}")))?;
+        // A queued TX job can outlive the waiting future and the resource table.
+        // The job owns the iterator until the reply is consumed or discarded.
+        // Cancellation discards the entire store, so the empty slot cannot be reused.
+        let mut iter = std::mem::take(slot);
+        let (iter, result) = executor
+            .execute(move || {
+                debug_assert_tx_thread();
+                let result = task(&mut iter);
+                (iter, result)
+            })
+            .await;
+        *slot = iter;
+        Ok(result)
+    }
 }
