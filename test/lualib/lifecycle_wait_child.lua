@@ -89,7 +89,19 @@ end
 local function startup(case)
     local opts = {interpreter = true}
     if case == 'failed_startup' then opts.memory_limit = 1 end
+    local yield, sleep = fiber.yield, fiber.sleep
+    if case == 'different_config' or case == 'failed_startup' then
+        -- Hold the first load at its first yield until the second fiber
+        -- has received its resolved path, regardless of loader speed.
+        local waits = wasm.stats().worker_wait.count
+        local function wait_for_second()
+            fiber.yield, fiber.sleep = yield, sleep
+            repeat yield() until wasm.stats().worker_wait.count > waits
+        end
+        fiber.yield, fiber.sleep = wait_for_second, wait_for_second
+    end
     local done = start_load(opts)
+    assert(fiber.yield == yield, 'first load missed the scheduling barrier')
     if case == 'stats' then
         assert(wasm.stats().current.interpreters == 0)
         local result = assert(done:get(5), 'load did not finish')

@@ -10,7 +10,7 @@ struct LoadRequest {
 }
 
 enum Request {
-    Resolve(PathBuf, WorkerResultSender<PathBuf>),
+    Resolve(PathBuf, Arc<Startup>, WorkerResultSender<()>),
     Load(LoadRequest, Input),
 }
 
@@ -76,9 +76,9 @@ impl ComponentLoader {
             .map_err(|_| anyhow!("component loader stopped unexpectedly"))
     }
 
-    pub(super) async fn resolve(path: PathBuf) -> Result<PathBuf> {
+    pub(super) async fn resolve(path: PathBuf, startup: Arc<Startup>) -> Result<()> {
         let (result, ready) = worker_result_channel();
-        Self::submit(Request::Resolve(path, result))?;
+        Self::submit(Request::Resolve(path, startup, result))?;
         ready.wait_for_startup().await
     }
 
@@ -106,8 +106,9 @@ impl ComponentLoader {
                     break;
                 }
                 match request {
-                    Request::Resolve(path, result) if !result.is_closed() => {
-                        let _ = result.send(resolve(&path));
+                    Request::Resolve(path, startup, result) if !result.is_closed() => {
+                        let _ =
+                            result.send(resolve(&path).map(|path| startup.path.set(path).unwrap()));
                     }
                     Request::Load(request, input) if !request.result.is_closed() => {
                         request.process(&mut cache, input);
