@@ -247,11 +247,12 @@ impl key_def::Host for SyncWasmStates {
     }
 
     async fn validate_key(&mut self, key_def: KeyDef, key: Vec<u8>) -> Result<(), BoxError> {
-        validate_array(&key)?;
+        let key = validate_array(key)?;
         let key_def = self.key_def_ptr(key_def)?;
         self.executor()
             .execute(move || {
                 debug_assert_tx_thread();
+                let key = key.on_tx()?;
                 let key_ptr = key.as_ptr() as *const libc::c_char;
                 let mut key_size: u32 = 0;
                 let rc = unsafe {
@@ -271,11 +272,12 @@ impl key_def::Host for SyncWasmStates {
     }
 
     async fn validate_full_key(&mut self, key_def: KeyDef, key: Vec<u8>) -> Result<(), BoxError> {
-        validate_array(&key)?;
+        let key = validate_array(key)?;
         let key_def = self.key_def_ptr(key_def)?;
         self.executor()
             .execute(move || {
                 debug_assert_tx_thread();
+                let key = key.on_tx()?;
                 let key_ptr = key.as_ptr() as *const libc::c_char;
                 let mut key_size: u32 = 0;
                 let rc = unsafe {

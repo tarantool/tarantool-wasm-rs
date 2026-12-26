@@ -15,6 +15,8 @@ struct Scanner<'a> {
     position: usize,
     non_finite: bool,
     reserved: bool,
+    // Marker and offset of the extension type byte, excluding the length header.
+    extension: Option<(u8, usize)>,
 }
 
 impl<'a> Scanner<'a> {
@@ -24,6 +26,7 @@ impl<'a> Scanner<'a> {
             position: 0,
             non_finite: false,
             reserved: false,
+            extension: None,
         }
     }
 
@@ -86,6 +89,7 @@ impl<'a> Scanner<'a> {
                     0xc9 => u64::from(self.read_u32()?),
                     _ => 1 << (marker - 0xd4),
                 };
+                self.extension = Some((marker, self.position));
                 self.skip(len + 1)?;
                 (ValueKind::Other, 0)
             }
@@ -232,16 +236,32 @@ pub(crate) fn validate_json_input(data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn validate_msgpack_array(data: &[u8]) -> Result<(), String> {
-    let (kind, _) = scan_complete_value(data, "Tuple data is empty")?;
+/// Returns whether any extension payloads need validation on TX.
+pub fn validate_msgpack_array(data: &[u8]) -> Result<bool, String> {
+    let (kind, scanner) = scan_complete_value(data, "Tuple data is empty")?;
     if kind == ValueKind::Array {
-        return Ok(());
+        return Ok(scanner.extension.is_some());
     }
     let (other, _) = read_prefix(data)?;
     Err(format!(
         "Expected MsgPack array, got {:?}",
         other.to_owned()
     ))
+}
+
+/// Walk a structurally validated array, including extensions in nested values.
+pub(crate) fn check_extensions(
+    data: &[u8],
+    mut check: impl FnMut(u8, u8, &[u8]) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    let mut scanner = Scanner::new(data);
+    while scanner.position < data.len() {
+        scanner.read_marker().ok_or("Invalid MsgPack data")?;
+        if let Some((marker, pos)) = scanner.extension.take() {
+            check(marker, data[pos], &data[pos + 1..scanner.position])?;
+        }
+    }
+    Ok(())
 }
 
 pub fn validate_msgpack_map(data: &[u8]) -> Result<(), String> {
@@ -349,6 +369,22 @@ mod tests {
     }
 
     #[test]
+    fn checks_each_extension_beyond_the_fast_depth_limit() {
+        let mut data = vec![0x91; FAST_SCAN_MAX_DEPTH + 1];
+        data.extend_from_slice(&[0x92, 0xd4, 2, 0, 0xd8, 2]);
+        data.extend_from_slice(&[0; 16]);
+        assert_eq!(validate_msgpack_array(&data), Ok(true));
+        let mut lengths = Vec::new();
+        check_extensions(&data, |_, tag, bytes| {
+            assert_eq!(tag, 2);
+            lengths.push(bytes.len());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(lengths, [1, 16]);
+    }
+
+    #[test]
     fn non_finite_numbers_are_only_rejected_for_json() {
         for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.25] {
             let mut data = vec![0x91; FAST_SCAN_MAX_DEPTH + 1];
@@ -426,7 +462,10 @@ mod tests {
 
         for data in cases {
             assert_eq!(validate_msgpack_value(&data), owning_validate_value(&data));
-            assert_eq!(validate_msgpack_array(&data), owning_validate_array(&data));
+            assert_eq!(
+                validate_msgpack_array(&data).map(|_| ()),
+                owning_validate_array(&data)
+            );
             assert_eq!(validate_msgpack_map(&data), owning_validate_map(&data));
         }
 
@@ -441,7 +480,7 @@ mod tests {
                         owning_validate_value(&nested)
                     );
                     assert_eq!(
-                        validate_msgpack_array(&nested),
+                        validate_msgpack_array(&nested).map(|_| ()),
                         owning_validate_array(&nested)
                     );
                 }

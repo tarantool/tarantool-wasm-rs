@@ -67,15 +67,16 @@ impl database::Host for SyncWasmStates {
     }
 
     async fn insert(&mut self, space: Space, tup: Vec<u8>) -> Result<BoxTuple, BoxError> {
-        validate_array(&tup)?;
+        let tup = validate_array(tup)?;
 
         let ptr = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
+                let tup = tup.on_tx()?;
                 let spc = unsafe { TarantoolSpace::from_id_unchecked(space.id as SpaceId) };
 
-                let tuple = RawBytes::new(&tup);
+                let tuple = RawBytes::new(tup);
                 match spc.insert(tuple) {
                     Ok(t) => Ok(tuple_into_ptr(t)),
                     Err(e) => Err(map_tarantool_error(e)),
@@ -91,13 +92,15 @@ impl database::Host for SyncWasmStates {
         key: Vec<u8>,
         ops: Vec<u8>,
     ) -> Result<Option<BoxTuple>, BoxError> {
-        validate_array(&key)?;
-        validate_array(&ops)?;
+        let key = validate_array(key)?;
+        let ops = validate_array(ops)?;
 
         let ptr = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
+                let key = key.on_tx()?;
+                let ops = ops.on_tx()?;
                 let ind = unsafe {
                     TarantoolIndex::from_ids_unchecked(
                         index.space_id as SpaceId,
@@ -105,7 +108,7 @@ impl database::Host for SyncWasmStates {
                     )
                 };
 
-                match unsafe { ind.update_raw(&key, &ops) } {
+                match unsafe { ind.update_raw(key, ops) } {
                     Ok(Some(t)) => Ok(Some(tuple_into_ptr(t))),
                     Ok(None) => Ok(None),
                     Err(e) => Err(map_tarantool_error(e)),
@@ -116,15 +119,16 @@ impl database::Host for SyncWasmStates {
     }
 
     async fn replace(&mut self, space: Space, tup: Vec<u8>) -> Result<BoxTuple, BoxError> {
-        validate_array(&tup)?;
+        let tup = validate_array(tup)?;
 
         let ptr = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
+                let tup = tup.on_tx()?;
                 let spc = unsafe { TarantoolSpace::from_id_unchecked(space.id as SpaceId) };
 
-                let tuple = RawBytes::new(&tup);
+                let tuple = RawBytes::new(tup);
                 match spc.replace(tuple) {
                     Ok(t) => Ok(tuple_into_ptr(t)),
                     Err(e) => Err(map_tarantool_error(e)),
@@ -135,12 +139,14 @@ impl database::Host for SyncWasmStates {
     }
 
     async fn upsert(&mut self, index: Index, key: Vec<u8>, ops: Vec<u8>) -> Result<(), BoxError> {
-        validate_array(&key)?;
-        validate_array(&ops)?;
+        let key = validate_array(key)?;
+        let ops = validate_array(ops)?;
 
         self.executor()
             .execute(move || {
                 debug_assert_tx_thread();
+                let key = key.on_tx()?;
+                let ops = ops.on_tx()?;
                 let ind = unsafe {
                     TarantoolIndex::from_ids_unchecked(
                         index.space_id as SpaceId,
@@ -148,7 +154,7 @@ impl database::Host for SyncWasmStates {
                     )
                 };
 
-                match unsafe { ind.upsert_raw(&key, &ops) } {
+                match unsafe { ind.upsert_raw(key, ops) } {
                     Ok(()) => Ok(()),
                     Err(e) => Err(map_tarantool_error(e)),
                 }
@@ -157,12 +163,13 @@ impl database::Host for SyncWasmStates {
     }
 
     async fn delete(&mut self, index: Index, key: Vec<u8>) -> Result<Option<BoxTuple>, BoxError> {
-        validate_array(&key)?;
+        let key = validate_array(key)?;
 
         let ptr = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
+                let key = key.on_tx()?;
                 let ind = unsafe {
                     TarantoolIndex::from_ids_unchecked(
                         index.space_id as SpaceId,
@@ -170,7 +177,7 @@ impl database::Host for SyncWasmStates {
                     )
                 };
 
-                let tuple = RawBytes::new(&key);
+                let tuple = RawBytes::new(key);
                 match ind.delete(tuple) {
                     Ok(Some(t)) => Ok(Some(tuple_into_ptr(t))),
                     Ok(None) => Ok(None),

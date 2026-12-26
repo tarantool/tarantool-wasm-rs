@@ -55,6 +55,44 @@ g.test_create_tuple_and_refcount = function(cg)
     t.assert_equals(res[3], nil)
 end
 
+g.test_native_extensions = function(cg)
+    local values = {
+        require('decimal').new('12.34'),
+        require('uuid').new(),
+        require('datetime').new({timestamp = 42}),
+    }
+    local data = enc(values)
+    local tuple = wasm.session_call(cg.s, "t-new", data)
+    t.assert(tuple[1], tuple[2])
+    t.assert_equals(wasm.session_call(cg.s, "t-to-bytes", tuple[2]), {true, data})
+
+    for _, invalid in ipairs({
+        {0x91, 0xd4, 1, 0}, -- decimal without digits
+        {0x91, 0x91, 0xd4, 2, 0}, -- nested short UUID
+        {0x91, 0xd7, 4, 0, 0, 0, 0, 0, 0, 0, 0x7f}, -- datetime outside the supported range
+        {0x91, 0xd4, 5, 0}, -- internal compression marker
+        {0x91, 0xd4, 32, 0}, -- first tag outside the field type mask
+    }) do
+        local res = wasm.session_call(cg.s, "t-new", invalid)
+        t.assert_not(res[1])
+        t.assert_equals(res[2].code, box.error.ILLEGAL_PARAMS)
+    end
+    local kd = wasm.session_call(cg.s, "t-key-def-new", {{
+        ["field-no"] = 1, ["field-type"] = "uuid", flags = {},
+    }})
+    t.assert(kd[1])
+    local key = enc({values[2]})
+    t.assert_equals(wasm.session_call(cg.s, "t-compare-with-key", tuple[2], key, kd[2]), {true, 0})
+    -- Replace fixext16 with ext8 of the same length. Tarantool's UUID comparator
+    -- assumes a two-byte header.
+    key[2] = 0xc7
+    table.insert(key, 3, 16)
+    local res = wasm.session_call(cg.s, "t-compare-with-key", tuple[2], key, kd[2])
+    t.assert_not(res[1])
+    t.assert_str_contains(res[2].message, "UUID")
+    wasm.session_call(cg.s, "t-release", tuple[2])
+end
+
 g.test_tuple_fields = function(cg)
     local data = enc({1, "abc", {x = 42}})
     local res = wasm.session_call(cg.s, "t-new", data)

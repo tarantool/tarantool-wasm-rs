@@ -67,12 +67,13 @@ impl index::Host for SyncWasmStates {
     }
 
     async fn get(&mut self, index: Index, key: Vec<u8>) -> Result<Option<BoxTuple>, BoxError> {
-        validate_array(&key)?;
+        let key = validate_array(key)?;
         let ptr = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = RawBytes::new(&key);
+                let key = key.on_tx()?;
+                let key = RawBytes::new(key);
                 native_index(index)
                     .get(key)
                     .map(optional_tuple_ptr)
@@ -83,12 +84,13 @@ impl index::Host for SyncWasmStates {
     }
 
     async fn min(&mut self, index: Index, key: Vec<u8>) -> Result<Option<BoxTuple>, BoxError> {
-        validate_array(&key)?;
+        let key = validate_array(key)?;
         let ptr = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = RawBytes::new(&key);
+                let key = key.on_tx()?;
+                let key = RawBytes::new(key);
                 native_index(index)
                     .min(key)
                     .map(optional_tuple_ptr)
@@ -99,12 +101,13 @@ impl index::Host for SyncWasmStates {
     }
 
     async fn max(&mut self, index: Index, key: Vec<u8>) -> Result<Option<BoxTuple>, BoxError> {
-        validate_array(&key)?;
+        let key = validate_array(key)?;
         let ptr = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = RawBytes::new(&key);
+                let key = key.on_tx()?;
+                let key = RawBytes::new(key);
                 native_index(index)
                     .max(key)
                     .map(optional_tuple_ptr)
@@ -120,12 +123,13 @@ impl index::Host for SyncWasmStates {
         mode: IteratorType,
         key: Vec<u8>,
     ) -> Result<u64, BoxError> {
-        validate_array(&key)?;
+        let key = validate_array(key)?;
         let mode = convert_iterator_type(mode)?;
         self.executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = RawBytes::new(&key);
+                let key = key.on_tx()?;
+                let key = RawBytes::new(key);
                 native_index(index)
                     .count(mode, key)
                     .map(|count| count as u64)
@@ -172,13 +176,14 @@ impl index::HostIterator for SyncWasmStates {
         mode: IteratorType,
         key: Vec<u8>,
     ) -> Result<Resource<IndexIteratorImpl>, BoxError> {
-        validate_array(&key)?;
+        let key = validate_array(key)?;
         let mode = convert_iterator_type(mode)?;
         let iter = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = RawBytes::new(&key);
+                let key = key.on_tx()?;
+                let key = RawBytes::new(key);
                 native_index(index)
                     .select(mode, key)
                     .map(|inner| IndexIteratorImpl { inner: Some(inner) })
