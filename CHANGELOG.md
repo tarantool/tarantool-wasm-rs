@@ -33,6 +33,7 @@ Cancelling a fiber skips queued `wasm.call` jobs and remaining
 `wasm.run` yields during startup.
 
 Writes to guest stdin now report a closed pipe after the guest exits.
+`read_any` can drain one stream while another fiber reads the other.
 
 ### Performance
 

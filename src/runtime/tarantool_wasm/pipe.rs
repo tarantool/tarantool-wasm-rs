@@ -139,13 +139,14 @@ impl WasmPipeProcess {
     pub(crate) fn try_read_any(
         &self,
         max_bytes: usize,
+        busy: [bool; 2],
     ) -> Result<Option<(Option<PipeStream>, Bytes, bool)>> {
         let mut eof = self.control.read_any_eof.lock().unwrap();
         for (index, stream) in [PipeStream::Stdout, PipeStream::Stderr]
             .into_iter()
             .enumerate()
         {
-            if !eof[index] {
+            if !busy[index] && !eof[index] {
                 if let Some((data, at_eof)) = self.try_read(stream, max_bytes)? {
                     eof[index] = at_eof;
                     return Ok(Some((Some(stream), data, at_eof)));

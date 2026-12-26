@@ -43,7 +43,7 @@ type PipeRef = LuaUserDataRef<LuaPipeProcess>;
 
 fn pipe_try_read(
     lua: &Lua,
-    (this, stderr, max_bytes): (PipeRef, Option<bool>, usize),
+    (this, stderr, max_bytes, stdout_busy, stderr_busy): (PipeRef, Option<bool>, usize, bool, bool),
 ) -> LuaResult<(Option<LuaString>, bool, Option<&'static str>)> {
     // read_any passes nil. Return data first so Lua can distinguish an
     // empty string at EOF from nil while waiting for either stream.
@@ -58,7 +58,7 @@ fn pipe_try_read(
                 .try_read(stream, max_bytes)
                 .map(|data| data.map(|(bytes, eof)| (None, bytes, eof)))
         }
-        None => this.0.try_read_any(max_bytes),
+        None => this.0.try_read_any(max_bytes, [stdout_busy, stderr_busy]),
     }
     .map_err(LuaError::runtime)?;
     let Some((stream, data, eof)) = result else {

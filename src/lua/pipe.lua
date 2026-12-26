@@ -30,14 +30,21 @@ local function poll(self, due, operation, ...)
     error(operation == try_join and 'pipe join timed out' or 'pipe operation timed out', 0)
 end
 
--- A channel preserves FIFO order within one stream. read_any acquires
--- stdout before stderr and uses the same deadline for both.
+-- Serialize readers of the same kind. A multiplexed reader must never
+-- hold stdout while waiting for a dedicated stderr reader, or vice versa.
 local function gates()
     return setmetatable({}, {__mode = 'k'})
 end
 
 local stdin = gates()
 local outputs = {stdout = gates(), stderr = gates()}
+local any_reader = gates()
+
+local function read_available(self, size)
+    local stdout, stderr = outputs.stdout[self], outputs.stderr[self]
+    return try_read(self, nil, size, stdout and not stdout:is_empty(), stderr and not stderr:is_empty())
+end
+
 local function with_stream(self, due, stream, fn, ...)
     local gate = stream[self]
     if not gate then
@@ -72,8 +79,8 @@ function methods:read(options)
 end
 
 function methods:read_any(options)
-    local data, eof, stream = with_stream(self, deadline(options), outputs.stdout,
-        with_stream, outputs.stderr, poll, try_read, nil, max_bytes(options))
+    local data, eof, stream = with_stream(self, deadline(options), any_reader,
+        poll, read_available, max_bytes(options))
     return stream, data, eof
 end
 

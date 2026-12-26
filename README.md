@@ -300,8 +300,9 @@ assert(wasm.drop(module))
 expires, zero bytes from that chunk are accepted. `read` selects either stdout
 or stderr; `read_any` multiplexes both streams and prevents a guest from
 deadlocking when one bounded output fills. Reads return arbitrary chunks rather
-than application records. EOF is reported only after the corresponding queue
-has been drained.
+than application records. If a dedicated reader is waiting on one stream,
+`read_any` can still drain the other. EOF is reported only after the
+corresponding queue has been drained.
 
 `join` waits for the command result and leaves stdin open. Buffered output
 remains readable until `close`. If either output queue can fill, drain both
