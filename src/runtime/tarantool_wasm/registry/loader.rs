@@ -186,7 +186,7 @@ fn compile(
     source: Vec<u8>,
 ) -> Result<Prepared> {
     let path = &cache_key.path;
-    let linker = runtime_state.linker(cache_key.use_fuel);
+    let linker = runtime_state.linker(cache_key.use_fuel)?;
     let engine = linker.engine();
     let compilation_started = std::time::Instant::now();
     let component = if cache_key.precompiled {
