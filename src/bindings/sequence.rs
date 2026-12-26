@@ -1,10 +1,10 @@
+use crate::bindings::database::lookup_result;
 use crate::bindings::error::{handle_tarantool_error, map_tarantool_error};
 use crate::bindings::helpers::{debug_assert_tx_thread, illegal_params, unknown_error};
 use crate::bindings::tarantool::tarantool::sequence;
 use crate::bindings::tarantool::tarantool::types::{
     BoxError, Sequence, SequenceBinding, SequenceInfo, Space,
 };
-use crate::bindings::ttbox::lookup_result;
 use crate::ffi;
 use crate::runtime::tarantool_wasm::SyncWasmStates;
 

@@ -132,7 +132,7 @@ The heavy lifting happens in `src/runtime/`:
 - `lifecycle.rs` – process-wide `Running` → `Stopping` → `Stopped` state and active worker accounting.
 - `tx.rs` – schedules callbacks on the Tarantool transaction thread. During shutdown, callbacks from existing workers are diverted to an in-process queue drained by TX.
 
-Bindings under `src/bindings/` provide the implementation of WIT interfaces for database access (`ttbox`, `msgpack`, `txn`, etc.) and utility modules (`zlib`). They rely heavily on the `tarantool` Rust crate and FFI definitions from `src/ffi.rs`.
+Bindings under `src/bindings/` provide the implementation of WIT interfaces for database access (`database`, `msgpack`, `txn`, etc.) and utility modules (`zlib`). They rely heavily on the `tarantool` Rust crate and FFI definitions from `src/ffi.rs`.
 
 ## Setting up the environment
 

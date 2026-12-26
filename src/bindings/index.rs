@@ -1,9 +1,9 @@
+use crate::bindings::database::lookup_result;
 use crate::bindings::error::map_tarantool_error;
 use crate::bindings::handles::OwnedTuple;
 use crate::bindings::helpers::{debug_assert_tx_thread, unknown_error, validate_array};
 use crate::bindings::tarantool::tarantool::index;
 use crate::bindings::tarantool::tarantool::types::{BoxError, BoxTuple, Index, IteratorType};
-use crate::bindings::ttbox::lookup_result;
 use crate::bindings::types::convert_iterator_type;
 use crate::bindings::IndexIteratorImpl;
 use crate::runtime::tarantool_wasm::SyncWasmStates;
