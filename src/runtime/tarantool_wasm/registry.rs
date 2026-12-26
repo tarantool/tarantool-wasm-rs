@@ -27,7 +27,7 @@ impl LoadedModule {
 pub(super) struct ModuleExecution {
     pub(super) instance_pre: InstancePre<SyncWasmStates>,
     pub(super) config: Arc<WasmConfig>,
-    pub(super) fuel: bool,
+    pub(super) fuel: Option<u64>,
     pub(super) export_cache: Arc<ExportCache>,
 }
 
@@ -36,8 +36,8 @@ impl ModuleExecution {
         let fuel = config.max_instructions.is_some();
         Ok(Self {
             instance_pre: load_component(path, fuel, config.precompiled)?,
+            fuel: config.max_instructions,
             config: Arc::new(config),
-            fuel,
             export_cache: Arc::new(ExportCache::default()),
         })
     }
@@ -49,8 +49,11 @@ impl ModuleExecution {
         };
         if let Some(config) = config {
             // Fuel support belongs to the compiled module even if the override omits a limit.
-            if config.max_instructions.is_some() && !execution.fuel {
+            if config.max_instructions.is_some() && execution.fuel.is_none() {
                 return Err(anyhow!("module `{uid}` was loaded without fuel support"));
+            }
+            if execution.fuel.is_some() {
+                execution.fuel = Some(config.max_instructions.unwrap_or(u64::MAX));
             }
             execution.config = Arc::new(config);
         }

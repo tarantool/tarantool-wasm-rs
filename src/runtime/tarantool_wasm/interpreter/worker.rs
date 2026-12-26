@@ -54,13 +54,7 @@ fn instantiate_interpreter_instance(
             )
         })?;
     metrics::observe_instantiation(started.elapsed());
-    let resources = SessionResources::new_with_next_id(
-        instance_pre.engine(),
-        instance_pre.component(),
-        &instance,
-        &mut store,
-        next_resource_id,
-    );
+    let resources = SessionResources::new(ctx.execution, &instance, &mut store, next_resource_id);
     Ok(InterpreterInstance {
         store,
         instance,
@@ -107,9 +101,7 @@ impl InterpreterInstance {
         result: &mut Result<T>,
     ) -> bool {
         let Err(err) = result else { return true };
-        // Host imports such as WASI proc_exit can unwind the guest with a
-        // Wasm backtrace but without a Wasmtime trap code.
-        if !err.is::<wasmtime::Trap>() && !err.is::<wasmtime::WasmBacktrace>() {
+        if !calls::guest_trapped(err) {
             return true;
         }
         // Old Lua handles can outlive the store. Never recycle their IDs.
@@ -236,11 +228,11 @@ pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
                 let _ = result_tx.send(Ok(result));
             }
             InterpreterCommand::DropResource(id, result_tx) => {
-                let result = rt.block_on(state.resources.drop_resource(&mut state.store, id));
+                let mut result = rt.block_on(state.resources.drop_resource(&mut state.store, id));
+                keep_running = state.recover_after_trap(&instance_ctx, Vec::new(), &mut result);
                 if let Some(result_tx) = result_tx {
                     let _ = result_tx.send(result);
                 }
-                continue;
             }
             InterpreterCommand::Close => {
                 return rt.block_on(state.resources.drop_all(&mut state.store))

@@ -12,7 +12,7 @@ pub(super) enum SessionCommand {
 
 pub(super) struct WasmSession {
     pub(super) module_uid: String,
-    pub(super) cmd_tx: std_mpsc::Sender<SessionCommand>,
+    pub(super) cmd_tx: mpsc::UnboundedSender<SessionCommand>,
     pub(super) join_handle: Mutex<Option<JoinHandle<Result<()>>>>,
 }
 
@@ -68,8 +68,16 @@ pub(crate) enum WasmInstanceTarget {
 impl WasmInstanceTarget {
     pub(crate) fn resource_is_current(&self, id: u64) -> bool {
         match self {
-            Self::Session(_) => true,
-            Self::Interpreter(entry) => id >= entry.first_resource_id.load(Ordering::Acquire),
+            Self::Session(handle) => runtime_state
+                .sessions
+                .read()
+                .unwrap()
+                .get(handle)
+                .is_some_and(|session| !session.cmd_tx.is_closed()),
+            Self::Interpreter(entry) => {
+                entry.refcount.load(Ordering::Relaxed) != 0
+                    && id >= entry.first_resource_id.load(Ordering::Acquire)
+            }
         }
     }
 
@@ -102,7 +110,7 @@ pub async fn tt_wasm_open_session(
 }
 
 async fn open_session(module_uid: String, execution: ModuleExecution) -> Result<String> {
-    let (cmd_tx, cmd_rx) = std_mpsc::channel();
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ready_tx, ready_rx) = worker_result_channel();
     let startup = WorkerStartup {
         caller_chain: current_call_chain(),
@@ -238,10 +246,16 @@ pub(crate) fn start_wasm_instance_drop_resource(
 pub(crate) fn tt_wasm_instance_drop_resource_detached(target: &WasmInstanceTarget, id: u64) {
     match target {
         WasmInstanceTarget::Session(session_handle) => {
-            tt_wasm_session_drop_resource_detached(session_handle, id);
+            if let Some(session) = runtime_state.sessions.read().unwrap().get(session_handle) {
+                let _ = session.cmd_tx.send(SessionCommand::DropResource(id, None));
+            }
         }
         WasmInstanceTarget::Interpreter(entry) => {
-            tt_wasm_interpreter_drop_resource_detached(entry, id);
+            if target.resource_is_current(id) {
+                let _ = entry
+                    .cmd_tx
+                    .send(InterpreterCommand::DropResource(id, None));
+            }
         }
     }
 }
@@ -249,18 +263,6 @@ pub(crate) fn tt_wasm_instance_drop_resource_detached(target: &WasmInstanceTarge
 pub(crate) fn tt_wasm_close_instance_detached(target: &WasmInstanceTarget) {
     if let WasmInstanceTarget::Session(session_handle) = target {
         tt_wasm_close_session_detached(session_handle);
-    }
-}
-
-pub fn tt_wasm_session_drop_resource_detached(session_handle: &str, id: u64) {
-    let session = runtime_state
-        .sessions
-        .read()
-        .unwrap()
-        .get(session_handle)
-        .cloned();
-    if let Some(session) = session {
-        let _ = session.cmd_tx.send(SessionCommand::DropResource(id, None));
     }
 }
 
