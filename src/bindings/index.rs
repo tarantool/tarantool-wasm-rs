@@ -10,7 +10,7 @@ use crate::runtime::tx::run_on_tx_detached;
 
 use tarantool::index::{Index as TarantoolIndex, IndexId};
 use tarantool::space::SpaceId;
-use tarantool::tuple::Tuple as TarantoolTuple;
+use tarantool::tuple::{RawBytes, Tuple as TarantoolTuple};
 use wasmtime::component::Resource;
 
 fn native_index(index: Index) -> TarantoolIndex {
@@ -72,9 +72,9 @@ impl index::Host for SyncWasmStates {
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = unsafe { TarantoolTuple::from_slice(&key) };
+                let key = RawBytes::new(&key);
                 native_index(index)
-                    .get(&key)
+                    .get(key)
                     .map(optional_tuple_ptr)
                     .map_err(map_tarantool_error)
             })
@@ -88,9 +88,9 @@ impl index::Host for SyncWasmStates {
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = unsafe { TarantoolTuple::from_slice(&key) };
+                let key = RawBytes::new(&key);
                 native_index(index)
-                    .min(&key)
+                    .min(key)
                     .map(optional_tuple_ptr)
                     .map_err(map_tarantool_error)
             })
@@ -104,9 +104,9 @@ impl index::Host for SyncWasmStates {
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = unsafe { TarantoolTuple::from_slice(&key) };
+                let key = RawBytes::new(&key);
                 native_index(index)
-                    .max(&key)
+                    .max(key)
                     .map(optional_tuple_ptr)
                     .map_err(map_tarantool_error)
             })
@@ -125,9 +125,9 @@ impl index::Host for SyncWasmStates {
         self.executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = unsafe { TarantoolTuple::from_slice(&key) };
+                let key = RawBytes::new(&key);
                 native_index(index)
-                    .count(mode, &key)
+                    .count(mode, key)
                     .map(|count| count as u64)
                     .map_err(map_tarantool_error)
             })
@@ -178,9 +178,9 @@ impl index::HostIterator for SyncWasmStates {
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = unsafe { TarantoolTuple::from_slice(&key) };
+                let key = RawBytes::new(&key);
                 native_index(index)
-                    .select(mode, &key)
+                    .select(mode, key)
                     .map(|inner| IndexIteratorImpl { inner: Some(inner) })
                     .map_err(map_tarantool_error)
             })

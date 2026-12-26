@@ -49,9 +49,18 @@ impl box_tuple::Host for SyncWasmStates {
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                Ok(tuple_into_ptr(unsafe {
-                    tarantool::tuple::Tuple::from_slice(&data)
-                }))
+                let range = data.as_ptr_range();
+                // Tuple::from_slice assumes that box_tuple_new never returns null.
+                let ptr = unsafe {
+                    tarantool::ffi::tarantool::box_tuple_new(
+                        tarantool::ffi::tarantool::box_tuple_format_default(),
+                        range.start.cast(),
+                        range.end.cast(),
+                    )
+                };
+                tarantool::tuple::Tuple::try_from_ptr(ptr)
+                    .map(tuple_into_ptr)
+                    .ok_or_else(handle_tarantool_error)
             })
             .await?;
         self.register_tuple(ptr)

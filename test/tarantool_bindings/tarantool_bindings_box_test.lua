@@ -153,6 +153,14 @@ g.test_box_ops_negative = function(cg)
     t.assert_equals(res[1], false)
     t.assert_str_contains(res[2].message, "Expected MsgPack array")
 
+    -- RawBytes accepts an array header even if a second value follows.
+    local trailing = enc({30, "trailing"})
+    trailing[#trailing + 1] = 0xc0
+    res = wasm.call(cg.m, "t-insert", cg.sp, trailing)
+    t.assert_equals(res[1], false)
+    t.assert_str_contains(res[2].message, "Trailing bytes")
+    t.assert_equals(box.space.tester:get(30), nil)
+
     -- t-replace with invalid data
     res = wasm.call(cg.m, "t-replace", cg.sp, bad_tuple)
     t.assert_equals(res[1], false)

@@ -112,6 +112,18 @@ g.test_get = function(cg)
     t.assert_equals(decoded, {2, "b"})
 end
 
+g.test_get_missing_and_malformed_key = function(cg)
+    local key = utils.enc({4})
+    local res = wasm.call(cg.m, "t-get", cg.idx, key)
+    t.assert_equals(res[1], true)
+    t.assert_equals(res[2], nil)
+
+    key[#key + 1] = 0xc0
+    res = wasm.call(cg.m, "t-get", cg.idx, key)
+    t.assert_equals(res[1], false)
+    t.assert_str_contains(res[2].message, "Trailing bytes")
+end
+
 -- min
 g.test_min = function(cg)
     local idx = cg.idx

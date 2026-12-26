@@ -59,6 +59,8 @@ such as `wasimath`.
 
 Index iterators now report read errors instead of silently ending a scan.
 
+`box-tuple.new` returns a Tarantool error if tuple creation fails.
+
 ### Performance
 
 Wasmtime engines initialize on demand. Stateless workers start in
