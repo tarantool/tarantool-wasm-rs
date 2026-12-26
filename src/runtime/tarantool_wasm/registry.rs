@@ -191,17 +191,52 @@ pub fn tt_wasm_stats() -> RuntimeStats {
     }
 }
 
-// A concurrent load must wait for publication of the same interpreter.
-// The guard also removes the reservation if the loading fiber is cancelled.
+// Reserve before yielding. The single loader fills in paths in request
+// order, even when TX fibers collect their replies in reverse order.
 thread_local! {
-    static STARTING: RefCell<HashMap<String, Option<ThreadId>>> = RefCell::default();
+    static STARTING: RefCell<VecDeque<Arc<Startup>>> = const { RefCell::new(VecDeque::new()) };
 }
 
-struct InterpreterStartup(String);
+#[derive(Default)]
+struct Startup {
+    path: OnceLock<PathBuf>,
+    worker: OnceLock<ThreadId>,
+}
+
+struct InterpreterStartup(Arc<Startup>);
+
+impl InterpreterStartup {
+    fn reserve() -> Self {
+        let startup = Arc::new(Startup::default());
+        STARTING.with_borrow_mut(|queue| queue.push_back(Arc::clone(&startup)));
+        Self(startup)
+    }
+
+    fn predecessor(&self, key: &str) -> Option<Option<ThreadId>> {
+        STARTING.with_borrow(|queue| {
+            queue
+                .iter()
+                .take_while(|entry| !Arc::ptr_eq(entry, &self.0))
+                .find(|entry| {
+                    entry
+                        .path
+                        .get()
+                        .is_some_and(|path| path.to_string_lossy() == key)
+                })
+                .map(|entry| entry.worker.get().copied())
+        })
+    }
+}
 
 impl Drop for InterpreterStartup {
     fn drop(&mut self) {
-        STARTING.with_borrow_mut(|starting| starting.remove(&self.0));
+        STARTING.with_borrow_mut(|queue| {
+            let index = queue
+                .iter()
+                .position(|entry| Arc::ptr_eq(entry, &self.0))
+                .unwrap();
+            queue.remove(index);
+        });
     }
 }
 
@@ -220,12 +255,14 @@ pub async fn tt_wasm_load_module(path: String, config: Arc<WasmConfig>) -> Resul
     let uid = runtime_state.next_uid.fetch_add(1, Ordering::Relaxed);
     let loaded = if config.interpreter {
         // Shared interpreters use the resolved path as their identity, even on a cache hit.
-        let canonical_path = ComponentLoader::resolve(input).await?;
-        lifecycle::ensure_running()?;
-        let path_key = canonical_path.to_string_lossy().to_string();
-
         debug_assert_tx_thread();
-        while let Some(worker) = STARTING.with_borrow(|starting| starting.get(&path_key).copied()) {
+        let reservation = InterpreterStartup::reserve();
+        ComponentLoader::resolve(input, Arc::clone(&reservation.0)).await?;
+        lifecycle::ensure_running()?;
+        let canonical_path = reservation.0.path.get().unwrap();
+        let path_key = canonical_path.to_string_lossy();
+
+        while let Some(worker) = reservation.predecessor(&path_key) {
             if let Some(worker) = worker {
                 ensure_target_not_active(worker, "interpreter startup")?;
             }
@@ -237,7 +274,7 @@ pub async fn tt_wasm_load_module(path: String, config: Arc<WasmConfig>) -> Resul
                 .shared_interpreters
                 .read()
                 .unwrap()
-                .get(&path_key)
+                .get(path_key.as_ref())
                 .cloned();
             if let Some(existing) = existing {
                 if existing.execution.config != config {
@@ -248,11 +285,8 @@ pub async fn tt_wasm_load_module(path: String, config: Arc<WasmConfig>) -> Resul
                 existing.refcount.fetch_add(1, Ordering::Relaxed);
                 existing
             } else {
-                // Reserve the path before the loader yields. Only the interpreter
-                // worker can call back into TX during startup.
-                STARTING.with_borrow_mut(|starting| starting.insert(path_key.clone(), None));
-                let _startup = InterpreterStartup(path_key.clone());
-                let execution = ModuleExecution::load(canonical_path, config).await?;
+                let path_key = path_key.into_owned();
+                let execution = ModuleExecution::load(canonical_path.clone(), config).await?;
                 let (cmd_tx, cmd_rx) = std_mpsc::channel();
                 let (startup, ready) = WorkerStartup::channel(execution.instance_pre.engine());
 
@@ -274,9 +308,7 @@ pub async fn tt_wasm_load_module(path: String, config: Arc<WasmConfig>) -> Resul
                     }
                 })?;
 
-                STARTING.with_borrow_mut(|starting| {
-                    *starting.get_mut(&path_key).unwrap() = Some(worker.thread().id());
-                });
+                reservation.0.worker.set(worker.thread().id()).unwrap();
                 if let Err(err) = ready.await {
                     let _ = join_worker(worker).await;
                     return Err(err);
@@ -414,4 +446,26 @@ impl CloseWorkers {
         }
         result
     }
+}
+
+#[test]
+fn cancelled_interpreter_load_releases_only_its_own_reservation() {
+    let reserve = |path: &str| {
+        let reservation = InterpreterStartup::reserve();
+        reservation.0.path.set(path.into()).unwrap();
+        reservation
+    };
+    let first = reserve("one");
+    let middle = reserve("one");
+    let last = reserve("one");
+    let other = reserve("two");
+    assert_eq!(other.predecessor("two"), None);
+    assert_eq!(last.predecessor("one"), Some(None));
+
+    let worker = thread::current().id();
+    first.0.worker.set(worker).unwrap();
+    drop(middle);
+    assert_eq!(last.predecessor("one"), Some(Some(worker)));
+    drop(first);
+    assert_eq!(last.predecessor("one"), None);
 }
