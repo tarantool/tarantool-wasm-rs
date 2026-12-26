@@ -447,6 +447,36 @@ local function cancel_cpu()
     assert(wasm.drop(module))
 end
 
+local function detached_run()
+    local module = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
+    local entered, proceed = fiber.channel(1), fiber.channel(1)
+    wasm.register_callback('command-handler', function()
+        entered:put(true)
+        return assert(proceed:get(5))
+    end)
+    wasm.run(module)
+    assert(entered:get(5))
+    collectgarbage('collect')
+    assert(wasm.stats().current.runs == 1, 'GC unregistered a running command')
+    proceed:put(true)
+    local deadline = fiber.clock() + 3
+    while wasm.stats().current.runs > 0 and fiber.clock() < deadline do fiber.sleep(0.001) end
+    assert(wasm.stats().current.runs == 0, 'finished command retained after GC')
+
+    -- The opposite ordering must preserve the result until Lua releases it.
+    local before = wasm.stats().guest_execution.count
+    local handle = wasm.run(module)
+    assert(entered:get(5))
+    proceed:put(true)
+    while wasm.stats().guest_execution.count == before do fiber.sleep(0.001) end
+    assert(handle and wasm.stats().current.runs == 1)
+    handle = nil
+    collectgarbage('collect')
+    while wasm.stats().current.runs > 0 do fiber.sleep(0.001) end
+    wasm.unregister_callback('command-handler')
+    assert(wasm.drop(module))
+end
+
 local function cancel_initialization()
     local component = fio.pathjoin(dir, 'lualib', 'wasm_component_test', 'cancel_run_test', 'start.wasm')
     local module = wasm.load(component)
@@ -525,6 +555,8 @@ elseif arg[1] == 'drop_during_recovery' then
     drop_during_recovery()
 elseif arg[1] == 'cancel_initialization' then
     cancel_initialization()
+elseif arg[1] == 'detached_run' then
+    detached_run()
 elseif arg[1] == 'cancel_cpu' then
     cancel_cpu()
 elseif arg[1] == 'join_from_callback' then

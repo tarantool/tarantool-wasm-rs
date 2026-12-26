@@ -30,6 +30,11 @@ worker before returning unless another fiber is already waiting on the handle.
 In that case, `wasm.cancel` requests cancellation and returns `true` immediately.
 The original waiter receives the worker result. A second `wasm.join` fails.
 
+Collecting the Lua handle leaves a running command active. The runtime
+removes its registry entry once the worker has finished and the handle has
+been collected or consumed. Keep the handle to retrieve the result or
+cancel the command.
+
 Cancellation cannot preempt a blocking host call or
 native code, and OS scheduling gives no strict wall-clock upper bound. Every
 other Store sharing the Engine rearms its deadline on these ticks. Stores
