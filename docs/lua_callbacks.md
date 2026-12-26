@@ -170,7 +170,10 @@ same check precedes cancellation in `wasm.cancel` and `process:close()`,
 which also wait for the worker to finish. Pipe reads and writes can proceed
 when the buffer allows immediate progress. The runtime rejects a callback
 that would have to wait for its own guest to read or write.
-Top-level calls from other fibers can still queue work for a busy instance.
+Top-level calls from other fibers can still queue work for a busy session
+or interpreter. During a callback, stateless `wasm.call` and `wasm.batch`
+require an idle worker, even when a child fiber submits the call. If the
+pool has no idle workers, the call fails immediately.
 
 ## Execution constraints
 

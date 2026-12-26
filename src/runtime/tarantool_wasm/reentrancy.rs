@@ -13,13 +13,19 @@ pub(super) fn current_call_chain() -> CallChain {
     ACTIVE_CALL_CHAINS.with_borrow(|active| active.get(&fiber_id).cloned().unwrap_or_default())
 }
 
-// Two independent callbacks can wait on each other without either local
-// chain containing a cycle. Only nested calls need to skip busy workers.
+pub(super) fn tx_host_call_active() -> bool {
+    ACTIVE_CALL_CHAINS.with_borrow(|active| !active.is_empty())
+}
+
+fn waiting_for_callback(target: ThreadId) -> bool {
+    ACTIVE_CALL_CHAINS
+        .with_borrow(|active| active.values().any(|other| other.last() == Some(&target)))
+}
+
+// Two independent callbacks can wait on each other even if neither local
+// chain contains a cycle.
 pub(super) fn target_is_active(chain: &[ThreadId], target: ThreadId) -> bool {
-    !chain.is_empty()
-        && (chain.contains(&target)
-            || ACTIVE_CALL_CHAINS
-                .with_borrow(|active| active.values().any(|other| other.last() == Some(&target))))
+    !chain.is_empty() && (chain.contains(&target) || waiting_for_callback(target))
 }
 
 pub(super) fn ensure_target_not_active(target: ThreadId, description: &str) -> Result<CallChain> {
@@ -72,7 +78,13 @@ impl Drop for ActiveCallChainGuard {
 
 pub(crate) fn install_call_chain(chain: CallChain) -> ActiveCallChainGuard {
     debug_assert_tx_thread();
-    let fiber_id = fiber::id();
+    install_for_fiber(fiber::id(), chain)
+}
+
+pub(super) fn install_for_fiber(
+    fiber_id: fiber::FiberId,
+    chain: CallChain,
+) -> ActiveCallChainGuard {
     let previous = ACTIVE_CALL_CHAINS.with_borrow_mut(|active| active.insert(fiber_id, chain));
     ActiveCallChainGuard { fiber_id, previous }
 }
@@ -96,11 +108,7 @@ mod tests {
     fn only_nested_waiters_skip_a_parallel_callback() {
         let caller = thread::current().id();
         let target = thread::spawn(|| thread::current().id()).join().unwrap();
-        ACTIVE_CALL_CHAINS.with_borrow_mut(|active| active.insert(1, vec![target]));
-        let guard = ActiveCallChainGuard {
-            fiber_id: 1,
-            previous: None,
-        };
+        let guard = install_for_fiber(1, vec![target]);
         assert!(target_is_active(&[caller], target));
         assert!(!target_is_active(&[], target));
         drop(guard);

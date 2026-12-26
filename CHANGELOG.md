@@ -9,6 +9,9 @@ reject unexpected payloads for unit variants. Pass `{none = true}` for a
 case named `none`. Lua receives integers of magnitude `2^53` or greater
 as LuaJIT cdata, even inside tables.
 
+During host calls on the TX thread, `wasm.call` and `wasm.batch` fail
+immediately in any fiber if all workers are busy.
+
 If another fiber is waiting in `wasm.join`, `wasm.cancel` returns `true`
 immediately and leaves the result to that fiber.
 

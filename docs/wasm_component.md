@@ -56,11 +56,14 @@ To invoke an exported function, use `wasm.call(module_uid, func, ...)`:
 3. The export is located by name, arguments and results are converted to/from MsgPack, and `call_async` is executed.
 4. The worker sends the result through a one-shot channel. Lua polls the pending operation between yields so a queued wakeup cannot interrupt the next wait.
 
-The pool is created lazily, uses between 2 and 32 workers according to
-available parallelism, and has a bounded queue of 32 jobs per worker. A nested
-call skips workers in its active call chain and workers waiting for other
-callbacks. If all eligible queues are full, the call returns an explicit
-backpressure error instead of growing an unbounded queue or deadlocking.
+The first call starts 2 to 32 workers in parallel, depending on available
+parallelism. Each worker has a queue of 32 jobs. Calls skip workers in
+the active call chain. While TX runs a host call for any guest, including
+a Lua callback or a trigger, new stateless calls require an idle worker.
+This also applies to unrelated fibers. A busy worker may be about to start
+another callback, and a child fiber has its own call chain. If no worker
+is eligible, the call fails immediately. At other times, calls can queue
+behind other jobs until all eligible queues are full.
 
 When the calling fiber is cancelled, the worker skips queued `wasm.call`
 and `wasm.batch` jobs. If a batch is already running, the current guest call
