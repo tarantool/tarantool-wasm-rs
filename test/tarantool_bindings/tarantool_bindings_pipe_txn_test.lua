@@ -10,6 +10,7 @@ local cases = t.helpers.matrix({
 })
 table.insert(cases, {engine = 'memtx', scenario = 'non_mvcc'})
 table.insert(cases, {engine = 'memtx', scenario = 'space_lookup_conflict'})
+table.insert(cases, {engine = 'vinyl', scenario = 'iterator_error'})
 for _, engine in ipairs({'memtx', 'vinyl'}) do
     table.insert(cases, {engine = engine, scenario = 'cancel_isolated'})
 end
@@ -24,6 +25,9 @@ g.after_each(function(cg)
 end)
 
 g.test_txn_survives_pipe_round_trips = function(cg)
+    if cg.params.scenario == 'iterator_error' then
+        t.tarantool.skip_if_not_debug()
+    end
     local root = fio.abspath(fio.pathjoin(utils.get_test_dir(), '..'))
     local child_script = fio.pathjoin(root,
         'test/tarantool_bindings/wasm_component_test/bindings_pipe_txn_test/child.lua')
