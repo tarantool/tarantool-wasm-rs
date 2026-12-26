@@ -1,4 +1,5 @@
 use crate::bindings::error::map_tarantool_error;
+use crate::bindings::handles::OwnedTuple;
 use crate::bindings::helpers::{debug_assert_tx_thread, unknown_error, validate_array};
 use crate::bindings::tarantool::tarantool::index;
 use crate::bindings::tarantool::tarantool::types::{BoxError, BoxTuple, Index, IteratorType};
@@ -10,21 +11,11 @@ use crate::runtime::tx::run_on_tx_detached;
 
 use tarantool::index::{Index as TarantoolIndex, IndexId};
 use tarantool::space::SpaceId;
-use tarantool::tuple::{RawBytes, Tuple as TarantoolTuple};
+use tarantool::tuple::RawBytes;
 use wasmtime::component::Resource;
 
 fn native_index(index: Index) -> TarantoolIndex {
     unsafe { TarantoolIndex::from_ids_unchecked(index.space_id as SpaceId, index.id as IndexId) }
-}
-
-fn tuple_into_ptr(tuple: TarantoolTuple) -> u64 {
-    let ptr = tuple.as_ptr() as u64;
-    std::mem::forget(tuple);
-    ptr
-}
-
-fn optional_tuple_ptr(tuple: Option<TarantoolTuple>) -> Option<u64> {
-    tuple.map(tuple_into_ptr)
 }
 
 impl index::Host for SyncWasmStates {
@@ -53,68 +44,62 @@ impl index::Host for SyncWasmStates {
     }
 
     async fn random(&mut self, index: Index, rnd: u32) -> Result<Option<BoxTuple>, BoxError> {
-        let ptr = self
+        let tuple = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
                 native_index(index)
                     .random(rnd)
-                    .map(optional_tuple_ptr)
+                    .map(|tuple| tuple.map(OwnedTuple::from))
                     .map_err(map_tarantool_error)
             })
             .await?;
-        ptr.map(|ptr| self.register_tuple(ptr)).transpose()
+        tuple.map(|tuple| self.register_tuple(tuple)).transpose()
     }
 
     async fn get(&mut self, index: Index, key: Vec<u8>) -> Result<Option<BoxTuple>, BoxError> {
         let key = validate_array(key)?;
-        let ptr = self
+        let tuple = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = key.on_tx()?;
-                let key = RawBytes::new(key);
                 native_index(index)
-                    .get(key)
-                    .map(optional_tuple_ptr)
+                    .get(RawBytes::new(key.on_tx()?))
+                    .map(|tuple| tuple.map(OwnedTuple::from))
                     .map_err(map_tarantool_error)
             })
             .await?;
-        ptr.map(|ptr| self.register_tuple(ptr)).transpose()
+        tuple.map(|tuple| self.register_tuple(tuple)).transpose()
     }
 
     async fn min(&mut self, index: Index, key: Vec<u8>) -> Result<Option<BoxTuple>, BoxError> {
         let key = validate_array(key)?;
-        let ptr = self
+        let tuple = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = key.on_tx()?;
-                let key = RawBytes::new(key);
                 native_index(index)
-                    .min(key)
-                    .map(optional_tuple_ptr)
+                    .min(RawBytes::new(key.on_tx()?))
+                    .map(|tuple| tuple.map(OwnedTuple::from))
                     .map_err(map_tarantool_error)
             })
             .await?;
-        ptr.map(|ptr| self.register_tuple(ptr)).transpose()
+        tuple.map(|tuple| self.register_tuple(tuple)).transpose()
     }
 
     async fn max(&mut self, index: Index, key: Vec<u8>) -> Result<Option<BoxTuple>, BoxError> {
         let key = validate_array(key)?;
-        let ptr = self
+        let tuple = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = key.on_tx()?;
-                let key = RawBytes::new(key);
                 native_index(index)
-                    .max(key)
-                    .map(optional_tuple_ptr)
+                    .max(RawBytes::new(key.on_tx()?))
+                    .map(|tuple| tuple.map(OwnedTuple::from))
                     .map_err(map_tarantool_error)
             })
             .await?;
-        ptr.map(|ptr| self.register_tuple(ptr)).transpose()
+        tuple.map(|tuple| self.register_tuple(tuple)).transpose()
     }
 
     async fn count(
@@ -128,10 +113,8 @@ impl index::Host for SyncWasmStates {
         self.executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = key.on_tx()?;
-                let key = RawBytes::new(key);
                 native_index(index)
-                    .count(mode, key)
+                    .count(mode, RawBytes::new(key.on_tx()?))
                     .map(|count| count as u64)
                     .map_err(map_tarantool_error)
             })
@@ -229,7 +212,7 @@ impl index::HostIterator for SyncWasmStates {
                         .as_mut()
                         .expect("live iterator has an inner value")
                         .next()
-                        .map(tuple_into_ptr),
+                        .map(OwnedTuple::from),
                 )
             })
             .await?;

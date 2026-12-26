@@ -1,4 +1,5 @@
 use crate::bindings::error::handle_tarantool_error;
+use crate::bindings::handles::NativeTupleFormat;
 use crate::bindings::helpers::{debug_assert_tx_thread, illegal_params};
 use crate::bindings::tarantool::tarantool::tuple_format;
 use crate::bindings::tarantool::tarantool::types::{BoxError, KeyDef, TupleFormat};
@@ -16,7 +17,7 @@ impl tuple_format::Host for SyncWasmStates {
                 TarantoolTupleFormat::default().as_ptr() as u64
             })
             .await;
-        self.register_tuple_format(ptr, false)
+        self.register_tuple_format(NativeTupleFormat { ptr, owned: false })
             .expect("failed to register default tuple-format")
     }
 
@@ -27,7 +28,7 @@ impl tuple_format::Host for SyncWasmStates {
             .into_iter()
             .map(|key_def| self.key_def_ptr(key_def))
             .collect::<Result<Vec<u64>, _>>()?;
-        let ptr = self
+        let format = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
@@ -39,43 +40,28 @@ impl tuple_format::Host for SyncWasmStates {
                 if ptr.is_null() {
                     Err(handle_tarantool_error())
                 } else {
-                    Ok(ptr as u64)
+                    Ok(NativeTupleFormat {
+                        ptr: ptr as u64,
+                        owned: true,
+                    })
                 }
             })
             .await?;
-        self.register_tuple_format(ptr, true)
+        self.register_tuple_format(format)
     }
 
     async fn retain(&mut self, tf: TupleFormat) -> wasmtime::Result<()> {
-        let (ptr, native_owned) = self
-            .retain_tuple_format_handle(tf)
-            .map_err(|err| wasmtime::Error::msg(err.message))?;
-        if native_owned {
-            self.executor()
-                .execute(move || {
-                    debug_assert_tx_thread();
-                    unsafe {
-                        ffi::tuple::box_tuple_format_ref(ptr as *mut ffi::types::BoxTupleFormatT)
-                    };
-                })
-                .await;
-        }
-        Ok(())
+        self.retain_tuple_format_handle(tf)
+            .map_err(|err| wasmtime::Error::msg(err.message))
     }
 
     async fn release(&mut self, tf: TupleFormat) -> wasmtime::Result<()> {
-        let (ptr, native_owned) = self
+        if let Some(format) = self
             .release_tuple_format_handle(tf)
-            .map_err(|err| wasmtime::Error::msg(err.message))?;
-        if native_owned {
-            self.executor()
-                .execute(move || {
-                    debug_assert_tx_thread();
-                    unsafe {
-                        ffi::tuple::box_tuple_format_unref(ptr as *mut ffi::types::BoxTupleFormatT)
-                    };
-                })
-                .await;
+            .map_err(|err| wasmtime::Error::msg(err.message))?
+            .filter(|format| format.owned)
+        {
+            self.executor().execute(move || drop(format)).await;
         }
         Ok(())
     }

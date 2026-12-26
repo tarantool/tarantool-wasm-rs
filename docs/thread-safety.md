@@ -20,7 +20,7 @@ API boundary.
 | Session | current session, iproto send, Lua broadcast |
 | Lua callbacks | registry lookup, MessagePack-to-Lua conversion, closure invocation, and result conversion |
 | Diagnostics | read, set, and clear Tarantool's fiber-local last error |
-| Tuples | creation, update/upsert, reference counts, fields, validation, comparison, iterators |
+| Tuples | creation, update/upsert, native reference counts, fields, validation of extension payloads, comparison, iterators |
 | Metadata | key-def and tuple-format creation, use, reference counts, and destruction; APIs returning box-region memory are enclosed in a savepoint guard that truncates the current TX fiber region after copying |
 | Runtime integration | `coio_wait`, shutdown trigger callbacks, and fiber operations |
 | Metrics | `tarantool_uptime` |
@@ -47,6 +47,12 @@ normal cooperative transaction semantics.
 A failed duplicate begin preserves the existing transaction. Commit and
 rollback release its owner even on failure; guest exit, trap, or cancellation
 closes the queue and wakes the owner to roll back any unfinished transaction.
+
+Each owned tuple or format handle holds one native reference. Guest aliases
+share that reference and update their count on the worker. The last release
+drops the native owner on TX. A queued job retains the handle table until
+it finishes using borrowed pointers, even if cancellation destroys the store.
+It releases the table before replying so the worker can mutate it again.
 
 Index and tuple iterators are `Send` only as opaque transport objects. Their
 pointers are never dereferenced on a worker thread, host resource calls are

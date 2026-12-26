@@ -1,3 +1,5 @@
+use crate::bindings::error::map_tarantool_error;
+use crate::bindings::handles::OwnedTuple;
 use crate::bindings::helpers::{debug_assert_tx_thread, validate_array};
 use crate::bindings::tarantool::tarantool::database;
 use crate::bindings::tarantool::tarantool::types::{BoxError, BoxTuple, Index, Space};
@@ -6,9 +8,7 @@ use crate::runtime::tarantool_wasm::SyncWasmStates;
 
 use tarantool::index::{Index as TarantoolIndex, IndexId};
 use tarantool::space::{Space as TarantoolSpace, SpaceId};
-use tarantool::tuple::{RawBytes, Tuple as TarantoolTuple};
-
-use crate::bindings::error::map_tarantool_error;
+use tarantool::tuple::RawBytes;
 
 pub(super) fn lookup_result<T>(found: Option<T>) -> Result<Option<T>, BoxError> {
     match found {
@@ -18,12 +18,6 @@ pub(super) fn lookup_result<T>(found: Option<T>) -> Result<Option<T>, BoxError> 
             Err(err) => Err(BoxError::from(&err)),
         },
     }
-}
-
-fn tuple_into_ptr(tuple: TarantoolTuple) -> u64 {
-    let ptr = tuple.as_ptr() as u64;
-    std::mem::forget(tuple);
-    ptr
 }
 
 impl database::Host for SyncWasmStates {
@@ -69,21 +63,18 @@ impl database::Host for SyncWasmStates {
     async fn insert(&mut self, space: Space, tup: Vec<u8>) -> Result<BoxTuple, BoxError> {
         let tup = validate_array(tup)?;
 
-        let ptr = self
+        let tuple = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let tup = tup.on_tx()?;
                 let spc = unsafe { TarantoolSpace::from_id_unchecked(space.id as SpaceId) };
 
-                let tuple = RawBytes::new(tup);
-                match spc.insert(tuple) {
-                    Ok(t) => Ok(tuple_into_ptr(t)),
-                    Err(e) => Err(map_tarantool_error(e)),
-                }
+                spc.insert(RawBytes::new(tup.on_tx()?))
+                    .map(OwnedTuple::from)
+                    .map_err(map_tarantool_error)
             })
             .await?;
-        self.register_tuple(ptr)
+        self.register_tuple(tuple)
     }
 
     async fn update(
@@ -95,12 +86,10 @@ impl database::Host for SyncWasmStates {
         let key = validate_array(key)?;
         let ops = validate_array(ops)?;
 
-        let ptr = self
+        let tuple = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = key.on_tx()?;
-                let ops = ops.on_tx()?;
                 let ind = unsafe {
                     TarantoolIndex::from_ids_unchecked(
                         index.space_id as SpaceId,
@@ -108,34 +97,29 @@ impl database::Host for SyncWasmStates {
                     )
                 };
 
-                match unsafe { ind.update_raw(key, ops) } {
-                    Ok(Some(t)) => Ok(Some(tuple_into_ptr(t))),
-                    Ok(None) => Ok(None),
-                    Err(e) => Err(map_tarantool_error(e)),
-                }
+                unsafe { ind.update_raw(key.on_tx()?, ops.on_tx()?) }
+                    .map(|tuple| tuple.map(OwnedTuple::from))
+                    .map_err(map_tarantool_error)
             })
             .await?;
-        ptr.map(|ptr| self.register_tuple(ptr)).transpose()
+        tuple.map(|tuple| self.register_tuple(tuple)).transpose()
     }
 
     async fn replace(&mut self, space: Space, tup: Vec<u8>) -> Result<BoxTuple, BoxError> {
         let tup = validate_array(tup)?;
 
-        let ptr = self
+        let tuple = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let tup = tup.on_tx()?;
                 let spc = unsafe { TarantoolSpace::from_id_unchecked(space.id as SpaceId) };
 
-                let tuple = RawBytes::new(tup);
-                match spc.replace(tuple) {
-                    Ok(t) => Ok(tuple_into_ptr(t)),
-                    Err(e) => Err(map_tarantool_error(e)),
-                }
+                spc.replace(RawBytes::new(tup.on_tx()?))
+                    .map(OwnedTuple::from)
+                    .map_err(map_tarantool_error)
             })
             .await?;
-        self.register_tuple(ptr)
+        self.register_tuple(tuple)
     }
 
     async fn upsert(&mut self, index: Index, key: Vec<u8>, ops: Vec<u8>) -> Result<(), BoxError> {
@@ -145,8 +129,6 @@ impl database::Host for SyncWasmStates {
         self.executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = key.on_tx()?;
-                let ops = ops.on_tx()?;
                 let ind = unsafe {
                     TarantoolIndex::from_ids_unchecked(
                         index.space_id as SpaceId,
@@ -154,10 +136,7 @@ impl database::Host for SyncWasmStates {
                     )
                 };
 
-                match unsafe { ind.upsert_raw(key, ops) } {
-                    Ok(()) => Ok(()),
-                    Err(e) => Err(map_tarantool_error(e)),
-                }
+                unsafe { ind.upsert_raw(key.on_tx()?, ops.on_tx()?) }.map_err(map_tarantool_error)
             })
             .await
     }
@@ -165,11 +144,10 @@ impl database::Host for SyncWasmStates {
     async fn delete(&mut self, index: Index, key: Vec<u8>) -> Result<Option<BoxTuple>, BoxError> {
         let key = validate_array(key)?;
 
-        let ptr = self
+        let tuple = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = key.on_tx()?;
                 let ind = unsafe {
                     TarantoolIndex::from_ids_unchecked(
                         index.space_id as SpaceId,
@@ -177,15 +155,12 @@ impl database::Host for SyncWasmStates {
                     )
                 };
 
-                let tuple = RawBytes::new(key);
-                match ind.delete(tuple) {
-                    Ok(Some(t)) => Ok(Some(tuple_into_ptr(t))),
-                    Ok(None) => Ok(None),
-                    Err(e) => Err(map_tarantool_error(e)),
-                }
+                ind.delete(RawBytes::new(key.on_tx()?))
+                    .map(|tuple| tuple.map(OwnedTuple::from))
+                    .map_err(map_tarantool_error)
             })
             .await?;
-        ptr.map(|ptr| self.register_tuple(ptr)).transpose()
+        tuple.map(|tuple| self.register_tuple(tuple)).transpose()
     }
 
     async fn truncate(&mut self, space: Space) -> Result<(), BoxError> {
@@ -194,10 +169,7 @@ impl database::Host for SyncWasmStates {
                 debug_assert_tx_thread();
                 let spc = unsafe { TarantoolSpace::from_id_unchecked(space.id as SpaceId) };
 
-                match spc.truncate() {
-                    Ok(()) => Ok(()),
-                    Err(e) => Err(map_tarantool_error(e)),
-                }
+                spc.truncate().map_err(map_tarantool_error)
             })
             .await
     }

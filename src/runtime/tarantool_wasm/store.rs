@@ -123,7 +123,7 @@ impl Default for WasmConfig {
 /// Mutable runtime state associated with an executing module.
 pub(crate) struct WasmStates {
     pub(crate) table: ResourceTable,
-    pub(crate) handles: NativeHandles,
+    pub(crate) handles: Arc<NativeHandles>,
     pub(crate) ctx: WasiCtx,
     pub(crate) http: WasiHttpCtx,
     pub(crate) tls: WasiTlsCtx,
@@ -204,7 +204,7 @@ impl WasmStates {
         }
         Ok(Self {
             table,
-            handles: NativeHandles::new(),
+            handles: Arc::new(NativeHandles::new()),
             ctx,
             http: WasiHttpCtx::new(),
             tls: WasiTlsCtxBuilder::new().build(),
@@ -347,6 +347,7 @@ impl SyncWasmStates {
         ChainedExecutor {
             inner: state.executor.clone(),
             call_chain,
+            handles: Arc::clone(&state.handles),
         }
     }
     pub(crate) fn caller_session_id(&self) -> Option<u64> {
