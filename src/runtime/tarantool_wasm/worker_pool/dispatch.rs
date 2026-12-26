@@ -1,20 +1,39 @@
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{SyncSender, TrySendError},
         Arc,
     },
     thread::ThreadId,
 };
 
+use super::super::reentrancy::tx_host_call_active;
 use anyhow::{anyhow, Result};
 
 pub(super) const QUEUE_CAPACITY: usize = 32;
 
+pub(super) struct WorkerState {
+    pub(super) online: AtomicBool,
+    pending: AtomicUsize,
+}
+
+impl WorkerState {
+    pub(super) fn new() -> Self {
+        Self {
+            online: AtomicBool::new(true),
+            pending: AtomicUsize::new(0),
+        }
+    }
+
+    pub(super) fn complete(&self) {
+        self.pending.fetch_sub(1, Ordering::Release);
+    }
+}
+
 struct Worker<T> {
     id: ThreadId,
     sender: SyncSender<T>,
-    online: Arc<AtomicBool>,
+    state: Arc<WorkerState>,
 }
 
 pub(super) struct Dispatcher<T> {
@@ -36,9 +55,9 @@ impl<T> Dispatcher<T> {
         &mut self,
         id: ThreadId,
         sender: SyncSender<T>,
-        online: Arc<AtomicBool>,
+        state: Arc<WorkerState>,
     ) {
-        self.workers.push(Worker { id, sender, online });
+        self.workers.push(Worker { id, sender, state });
     }
 
     pub(super) fn submit(&mut self, call_chain: &[ThreadId], mut command: T) -> Result<()> {
@@ -52,29 +71,41 @@ impl<T> Dispatcher<T> {
         let mut eligible = false;
         let mut saturated = false;
         let (before, after) = self.workers.split_at(start);
+        // A callback can wait on a child with an empty call chain. A busy
+        // worker may still be about to enter its own callback on TX.
+        let idle_only = tx_host_call_active();
         for worker in after.iter().chain(before) {
-            // A worker waiting for this callback cannot service its queue.
-            if super::super::reentrancy::target_is_active(call_chain, worker.id) {
+            if call_chain.contains(&worker.id)
+                || (idle_only && worker.state.pending.load(Ordering::Acquire) != 0)
+            {
                 continue;
             }
             eligible = true;
-            if !worker.online.load(Ordering::Acquire) {
+            if !worker.state.online.load(Ordering::Acquire) {
                 continue;
             }
+            worker.state.pending.fetch_add(1, Ordering::Relaxed);
             match worker.sender.try_send(command) {
                 Ok(()) => return Ok(()),
                 Err(TrySendError::Full(returned)) => {
+                    worker.state.complete();
                     command = returned;
                     saturated = true;
                 }
                 Err(TrySendError::Disconnected(returned)) => {
-                    worker.online.store(false, Ordering::Release);
+                    worker.state.online.store(false, Ordering::Release);
+                    worker.state.complete();
                     command = returned;
                 }
             }
         }
 
         if !eligible && worker_count != 0 {
+            if call_chain.is_empty() {
+                return Err(anyhow!(
+                    "no idle stateless WASM worker is available during a TX host call"
+                ));
+            }
             return Err(anyhow!(
                 "no stateless WASM worker is available outside the active call chain (pool size {worker_count})"
             ));
@@ -105,7 +136,7 @@ mod tests {
         for _ in 0..count {
             let (tx, rx) = sync_channel(QUEUE_CAPACITY);
             let id = thread::spawn(|| thread::current().id()).join().unwrap();
-            pool.register(id, tx, Arc::new(AtomicBool::new(true)));
+            pool.register(id, tx, Arc::new(WorkerState::new()));
             receivers.push(rx);
         }
         (pool, receivers)
@@ -149,6 +180,24 @@ mod tests {
     }
 
     #[test]
+    fn child_fiber_never_queues_behind_a_callback() {
+        use super::super::super::reentrancy::install_for_fiber;
+
+        let (mut pool, receivers) = pool(2);
+        pool.submit(&[], 1).unwrap();
+        pool.submit(&[], 2).unwrap();
+        // Only one callback has reached TX. The other job is still queued.
+        let _first = install_for_fiber(1, vec![pool.workers[0].id]);
+        let err = pool.submit(&[], 3).unwrap_err();
+        assert!(err.to_string().contains("no idle stateless"));
+        assert_eq!(receivers[1].try_recv(), Ok(2));
+        pool.workers[1].state.complete();
+        pool.submit(&[], 4).unwrap();
+        assert_eq!(receivers[0].try_iter().collect::<Vec<_>>(), [1]);
+        assert_eq!(receivers[1].try_recv(), Ok(4));
+    }
+
+    #[test]
     fn full_queue_falls_back_without_losing_the_command() {
         let (mut pool, receivers) = pool(2);
         for i in 0..QUEUE_CAPACITY {
@@ -180,7 +229,7 @@ mod tests {
         let (mut pool, mut receivers) = pool(2);
         drop(receivers.remove(0));
         pool.submit(&[], 42).unwrap();
-        assert!(!pool.workers[0].online.load(Ordering::Acquire));
+        assert!(!pool.workers[0].state.online.load(Ordering::Acquire));
         assert_eq!(receivers[0].try_recv(), Ok(42));
         drop(receivers);
         assert!(pool
@@ -193,7 +242,7 @@ mod tests {
     #[test]
     fn offline_workers_never_receive_commands() {
         let (mut pool, receivers) = pool(1);
-        pool.workers[0].online.store(false, Ordering::Release);
+        pool.workers[0].state.online.store(false, Ordering::Release);
         assert!(pool
             .submit(&[], 7)
             .unwrap_err()

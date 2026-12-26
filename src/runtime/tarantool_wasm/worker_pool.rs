@@ -1,6 +1,6 @@
 mod dispatch;
 
-use dispatch::{Dispatcher, QUEUE_CAPACITY};
+use dispatch::{Dispatcher, WorkerState, QUEUE_CAPACITY};
 use std::{
     any::Any,
     cell::RefCell,
@@ -67,15 +67,15 @@ impl StatelessWorkerPool {
         for index in 0..worker_count {
             let (command_tx, command_rx) = std_mpsc::sync_channel(QUEUE_CAPACITY);
             let (ready_tx, ready_rx) = std_mpsc::sync_channel(1);
-            let online = Arc::new(AtomicBool::new(true));
-            let worker_online = Arc::clone(&online);
+            let state = Arc::new(WorkerState::new());
+            let worker = Arc::clone(&state);
             let worker_accepting = Arc::clone(&dispatcher.accepting);
             let name = format!("wasm-executor-{index}");
             let join_handle = match spawn_tt_thread(name.clone(), move || {
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    run_worker(command_rx, ready_tx, worker_accepting)
+                    run_worker(command_rx, ready_tx, worker_accepting, &worker)
                 }));
-                worker_online.store(false, Ordering::Release);
+                worker.online.store(false, Ordering::Release);
                 result.unwrap_or_else(|panic| {
                     Err(anyhow!(
                         "stateless WASM worker panicked: {}",
@@ -92,7 +92,7 @@ impl StatelessWorkerPool {
                 }
             };
 
-            dispatcher.register(join_handle.thread().id(), command_tx, online);
+            dispatcher.register(join_handle.thread().id(), command_tx, state);
             handles.push(join_handle);
             pending.push(ready_rx);
         }
@@ -183,6 +183,7 @@ fn run_worker(
     command_rx: std_mpsc::Receiver<StatelessCommand>,
     ready_tx: std_mpsc::SyncSender<()>,
     accepting: Arc<AtomicBool>,
+    state: &WorkerState,
 ) -> Result<()> {
     prepare_tarantool_worker_thread()?;
 
@@ -211,6 +212,7 @@ fn run_worker(
                         execution.execute_stateless(&job, &mut scratch, &|| result_tx.is_closed()),
                     )
                 });
+                state.complete();
                 let _ = result_tx.send(result);
                 panicked
             }
@@ -235,6 +237,7 @@ fn run_worker(
                         Ok(results)
                     })
                 });
+                state.complete();
                 let _ = result_tx.send(result);
                 panicked
             }

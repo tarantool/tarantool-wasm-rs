@@ -353,7 +353,7 @@ local function load_config_snapshot()
     assert(wasm.drop(b[2]))
 end
 
-local function cancel_stateless()
+local function start_pool()
     local module = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
     local run = 'wasi:cli/run@0.2.12::run'
     -- An empty batch starts the pool without invoking the guest.
@@ -361,7 +361,49 @@ local function cancel_stateless()
     wasm.batch(module, {})
     local count = wasm.stats().runtime_setup.count - before
     assert(count > 0)
+    return module, run, count
+end
+
+local function callback_pool(early)
+    local module, run, count = start_pool()
+    local proceed, done = fiber.channel(count), fiber.channel(count)
+    local entered = 0
+    wasm.register_callback('command-handler', function()
+        entered = entered + 1
+        -- Submit from either the first callback to enter TX or the last.
+        if entered == (early and 1 or count) then
+            local child = fiber.channel(1)
+            fiber.create(function()
+                for _, call in ipairs({{wasm.call, run}, {wasm.batch, {{run}}}}) do
+                    child:put({pcall(call[1], module, call[2])})
+                end
+            end)
+            for _ = 1, 2 do
+                local ok, err = unpack(assert(child:get(3)))
+                assert(not ok and tostring(err):find('no idle stateless', 1, true), tostring(err))
+            end
+            for _ = 2, count do proceed:put(true) end
+        else
+            assert(proceed:get(5))
+        end
+        return true
+    end)
+    for _ = 1, count do
+        fiber.create(function() done:put({pcall(wasm.call, module, run)}) end)
+    end
+    for _ = 1, count do
+        local ok, result = unpack(assert(done:get(5)))
+        assert(ok and result[1], tostring(result))
+    end
+    wasm.batch(module, {})
+    wasm.unregister_callback('command-handler')
+    assert(wasm.drop(module))
+end
+
+local function cancel_stateless()
+    local module, run, count = start_pool()
     local entered, proceed = fiber.channel(count), fiber.channel(count)
+    local returned = fiber.channel(count)
     local done = fiber.channel(count + 2)
     local calls = 0
     wasm.register_callback('command-handler', function()
@@ -369,6 +411,7 @@ local function cancel_stateless()
         if calls <= count then
             entered:put(true)
             assert(proceed:get(5))
+            returned:put(true)
         end
         return true
     end)
@@ -379,15 +422,17 @@ local function cancel_stateless()
         end))
     end
     for _ = 1, count do start(wasm.batch, {{run}, {run}}) end
-    for _ = 1, count do assert(entered:get(5)) end
+    -- Queue both jobs before yielding TX to the callbacks.
     start(wasm.call, run)
     start(wasm.batch, {{run}})
+    for _ = 1, count do assert(entered:get(5)) end
     for _, worker in ipairs(workers) do worker:cancel() end
     for _ = 1, #workers do
         local ok, err = unpack(assert(done:get(5)))
         assert(not ok and tostring(err):find('cancel', 1, true), tostring(err))
     end
     for _ = 1, count do proceed:put(true) end
+    for _ = 1, count do assert(returned:get(5)) end
     -- Round-robin dispatch puts a barrier behind each worker's cancelled jobs.
     for _ = 1, count do wasm.batch(module, {}) end
     assert(calls == count, ('expected %d callbacks, got %d'):format(count, calls))
@@ -549,7 +594,33 @@ local function stale_interpreter()
     wasm.unregister_callback('hold')
 end
 
-if arg[1] == 'stale_interpreter' then
+local function callback_child()
+    local command = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
+    local module = wasm.load(path)
+    local before = wasm.stats().runtime_setup.count
+    wasm.batch(module, {})
+    local count = wasm.stats().runtime_setup.count - before
+    assert(count >= 2)
+    local done = fiber.channel(1)
+    wasm.register_callback('command-handler', function()
+        fiber.create(function()
+            -- A child fiber has no inherited call chain. Wrap the pool cursor.
+            for i = 1, count do assert(wasm.call(module, 't-u8', i) == i) end
+            done:put(true)
+        end)
+        return assert(done:get(3), 'child queued on the worker waiting for this callback')
+    end)
+    assert(wasm.call(command, 'wasi:cli/run@0.2.12::run')[1])
+    wasm.unregister_callback('command-handler')
+    assert(wasm.drop(module))
+    assert(wasm.drop(command))
+end
+
+if arg[1] == 'callback_pool' or arg[1] == 'callback_pending' then
+    callback_pool(arg[1] == 'callback_pending')
+elseif arg[1] == 'callback_child' then
+    callback_child()
+elseif arg[1] == 'stale_interpreter' then
     stale_interpreter()
 elseif arg[1] == 'drop_during_recovery' then
     drop_during_recovery()
