@@ -302,5 +302,44 @@ g.test_extract_key = function(cg)
     local decoded = dec(raw_key)
     t.assert_equals(decoded, {123, 'a'})
 
+    local invalid = wasm.session_call(cg.s, "t-tuple-new", enc({1, 2, 3}))
+    t.assert(invalid[1])
+    res = wasm.session_call(cg.s, "t-extract-key", ptr, invalid[2])
+    t.assert_not(res[1])
+    t.assert_str_contains(res[2].message, "expected string")
+
     wasm.session_call(cg.s, "t-release", ptr)
+end
+
+g.test_multikey_tuple_operations = function(cg)
+    local kd = wasm.session_call(cg.s, "t-new", {{
+        ["field-no"] = 1, ["field-type"] = "unsigned", path = "[*]", flags = {},
+    }})
+    local single = wasm.session_call(cg.s, "t-new", key_parts_1)
+    local tuple = wasm.session_call(cg.s, "t-tuple-new", enc({1, {2, 3}}))
+    t.assert(kd[1] and single[1] and tuple[1])
+    local dup = wasm.session_call(cg.s, "t-duplicate", kd[2])
+    t.assert(dup[1])
+    local merged = wasm.session_call(cg.s, "t-merge", single[2], dup[2])
+    t.assert(merged[1])
+    for _, op in ipairs({"t-validate-tuple", "t-extract-key"}) do
+        local res = wasm.session_call(cg.s, op, merged[2], tuple[2])
+        t.assert_not(res[1])
+        t.assert_str_contains(res[2].message, "multikey")
+    end
+    for _, def in ipairs({kd, single, dup, merged}) do
+        wasm.session_call(cg.s, "t-release", def[2])
+    end
+end
+
+g.test_extract_key_with_literal_wildcard = function(cg)
+    local kd = wasm.session_call(cg.s, "t-new", {{
+        ["field-no"] = 0, ["field-type"] = "unsigned", path = '["[*]"]', flags = {},
+    }})
+    local tuple = wasm.session_call(cg.s, "t-tuple-new", enc({{["[*]"] = 42}}))
+    t.assert(kd[1] and tuple[1])
+    local res = wasm.session_call(cg.s, "t-extract-key", kd[2], tuple[2])
+    t.assert(res[1])
+    t.assert_equals(dec(res[2]), {42})
+    wasm.session_call(cg.s, "t-release", kd[2])
 end

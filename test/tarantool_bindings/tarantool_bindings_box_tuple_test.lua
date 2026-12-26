@@ -182,7 +182,7 @@ end
 g.test_tuple_compare = function(cg)
     local parts = {{
         ["field-no"] = 1,
-        ["field-type"] = "unsigned",
+        ["field-type"] = "string",
         ["flags"] = {"is-nullable"},
     }}
 
@@ -203,6 +203,44 @@ g.test_tuple_compare = function(cg)
 
     local cmp = wasm.session_call(cg.s, "t-compare", kd, tup1, tup2)
     t.assert_equals(cmp, 0)
+end
+
+g.test_compare_rejects_incompatible_tuple = function(cg)
+    -- A trap closes the session, so keep it separate from the shared fixture.
+    local session = wasm.open_session(cg.m)
+    local kd = wasm.session_call(session, "t-key-def-new", {{
+        ["field-no"] = 0, ["field-type"] = "unsigned", flags = {},
+    }})
+    local left = wasm.session_call(session, "t-new", enc({1}))
+    local right = wasm.session_call(session, "t-new", enc({"abc"}))
+    t.assert(kd[1] and left[1] and right[1])
+
+    local res = wasm.session_call(session, "t-compare-with-key", right[2], enc({1}), kd[2])
+    t.assert_not(res[1])
+    t.assert_str_contains(res[2].message, "expected unsigned")
+    t.assert_error_msg_contains("error while executing at wasm", wasm.session_call,
+                                session, "t-compare", kd[2], left[2], right[2])
+    t.assert(wasm.close_session(session))
+end
+
+g.test_compare_with_key_rejects_unsupported_parts = function(cg)
+    local cases = {
+        {"array", {1}, nil, "cannot compare"},
+        {"map", {x = 1}, nil, "cannot compare"},
+        {"unsigned", {1}, "[*]", "multikey"},
+    }
+    for _, case in ipairs(cases) do
+        local kind, field, path, message = case[1], case[2], case[3], case[4]
+        local kd = wasm.session_call(cg.s, "t-key-def-new", {{
+            ["field-no"] = 0, ["field-type"] = kind, flags = {}, path = path,
+        }})
+        local tuple = wasm.session_call(cg.s, "t-new", enc({field}))
+        t.assert(kd[1] and tuple[1])
+        local key = enc({path and 1 or field})
+        local res = wasm.session_call(cg.s, "t-compare-with-key", tuple[2], key, kd[2])
+        t.assert_not(res[1])
+        t.assert_str_contains(res[2].message, message)
+    end
 end
 
 g.test_tuple_compare_with_key = function(cg)
