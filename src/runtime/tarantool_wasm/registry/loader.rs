@@ -20,7 +20,29 @@ enum Input {
     Stream(Vec<u8>),
 }
 
+#[cfg(target_os = "linux")]
+fn descriptor_path(file: &fs::File) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    let name = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+    (name.is_absolute() && !name.as_os_str().as_encoded_bytes().ends_with(b" (deleted)"))
+        .then_some(name)
+}
+
 fn resolve(path: &Path) -> Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Resolve interpreter aliases without connecting to FIFO writers.
+        if let Ok(file) = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH)
+            .open(path)
+        {
+            if let Some(name) = descriptor_path(&file) {
+                return Ok(name);
+            }
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         // Darwin realpath strips trailing directory markers even on regular files.
@@ -76,7 +98,7 @@ impl ComponentLoader {
         // Serialize cache updates without holding a registry lock across I/O.
         let worker = spawn_tt_thread("wasm-loader".into(), move || {
             let mut cache = ComponentCache::new();
-            for request in requests {
+            while let Some(request) = next_request(&requests) {
                 if lifecycle::ensure_running().is_err() {
                     break;
                 }
@@ -101,6 +123,55 @@ impl ComponentLoader {
     }
 }
 
+fn next_request(requests: &std_mpsc::Receiver<Request>) -> Option<Request> {
+    // Consecutive cache hits often arrive just as the loader would park.
+    for _ in 0..256 {
+        if let Ok(request) = requests.try_recv() {
+            return Some(request);
+        }
+        std::hint::spin_loop();
+    }
+    requests.recv().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn open_direct(path: &Path) -> Option<fs::File> {
+    use nix::fcntl::{openat2, OFlag, OpenHow, ResolveFlag, AT_FDCWD};
+    // The absolute path is a valid cache key if no component redirects it.
+    if path
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        return None;
+    }
+    let how = OpenHow::new()
+        .flags(OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC)
+        .resolve(ResolveFlag::RESOLVE_NO_SYMLINKS);
+    openat2(AT_FDCWD, path, how).ok().map(Into::into)
+}
+
+fn open_component(path: &mut PathBuf, resolved: bool) -> Result<fs::File> {
+    if !resolved {
+        #[cfg(target_os = "linux")]
+        if let Some(file) = open_direct(path) {
+            return Ok(file);
+        }
+        #[cfg(target_os = "linux")]
+        if let Ok(file) = stdio::open_input(path) {
+            // An unlinked FIFO can still have a writer. Keep the descriptor
+            // and use the original key if the name is gone. Cache lookups
+            // always compare all bytes, even for a reused name.
+            if let Some(name) = descriptor_path(&file).or_else(|| path.canonicalize().ok()) {
+                *path = name;
+            }
+            return Ok(file);
+        }
+        *path = resolve(path)?;
+    }
+    stdio::open_input(path)
+        .map_err(|err| anyhow!("failed to read component `{}`: {err}", path.display()))
+}
+
 impl LoadRequest {
     fn process(mut self, cache: &mut ComponentCache<Prepared>, input: Input) {
         let lookup = if let Input::Stream(source) = input {
@@ -109,20 +180,16 @@ impl LoadRequest {
                 None => Lookup::Miss(source),
             })
         } else {
-            if matches!(input, Input::Path) {
-                self.key.path = match resolve(&self.key.path) {
-                    Ok(path) => path,
-                    Err(err) => {
-                        let _ = self.result.send(Err(err));
-                        return;
-                    }
-                };
-            }
-            let input = stdio::open_input(&self.key.path)
-                .and_then(|file| Ok((file.metadata()?.is_file(), file)));
-            match input {
-                Ok((true, file)) => cache.lookup(&self.key, file),
-                Ok((false, file)) => return self.read_stream(file),
+            let file = match open_component(&mut self.key.path, matches!(input, Input::Resolved)) {
+                Ok(file) => file,
+                Err(err) => {
+                    let _ = self.result.send(Err(err));
+                    return;
+                }
+            };
+            match file.metadata() {
+                Ok(meta) if meta.is_file() => cache.lookup(&self.key, file),
+                Ok(_) => return self.read_stream(file),
                 Err(err) => Err(err),
             }
         };

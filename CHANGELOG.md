@@ -61,7 +61,8 @@ such as `wasimath`.
 Wasmtime engines initialize on demand. Stateless workers start in
 parallel.
 
-`wasm.bind` skips formatting export signatures.
+Repeated loads reuse the cache comparison buffer. `wasm.bind` skips
+formatting export signatures.
 
 ## 0.2.0
 

@@ -1,4 +1,4 @@
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, Read};
 
 use super::{HashMap, PathBuf, VecDeque};
 
@@ -25,6 +25,7 @@ pub(super) enum Lookup<'a, T> {
 pub(super) struct ComponentCache<T> {
     entries: HashMap<ComponentKey, Entry<T>>,
     insertion_order: VecDeque<ComponentKey>,
+    scratch: Vec<u8>,
 }
 
 impl<T> ComponentCache<T> {
@@ -32,6 +33,7 @@ impl<T> ComponentCache<T> {
         Self {
             entries: HashMap::new(),
             insertion_order: VecDeque::new(),
+            scratch: vec![0; 64 * 1024],
         }
     }
 
@@ -41,7 +43,7 @@ impl<T> ComponentCache<T> {
     }
 
     pub(super) fn lookup(
-        &self,
+        &mut self,
         key: &ComponentKey,
         mut file: impl Read,
     ) -> io::Result<Lookup<'_, T>> {
@@ -51,15 +53,13 @@ impl<T> ComponentCache<T> {
             return Ok(Lookup::Miss(source));
         };
 
-        // Compare in chunks so a hit never allocates a second copy of the component.
-        // On a mismatch retain the verified prefix and read the rest from the same
-        // descriptor, including the unconsumed chunk.
-        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        // The loader owns one comparison buffer across cache hits. On a
+        // mismatch, keep the verified prefix and the entire last read.
         let mut matched = 0;
         loop {
-            let chunk = match reader.fill_buf() {
+            let chunk = match file.read(&mut self.scratch) {
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                result => result?,
+                result => &self.scratch[..result?],
             };
             if chunk.is_empty() {
                 return Ok(if matched == entry.source.len() {
@@ -71,12 +71,11 @@ impl<T> ComponentCache<T> {
             if !entry.source[matched..].starts_with(chunk) {
                 let mut source = Vec::with_capacity(matched + chunk.len());
                 source.extend_from_slice(&entry.source[..matched]);
-                reader.read_to_end(&mut source)?;
+                source.extend_from_slice(chunk);
+                file.read_to_end(&mut source)?;
                 return Ok(Lookup::Miss(source));
             }
-            let len = chunk.len();
-            reader.consume(len);
-            matched += len;
+            matched += chunk.len();
         }
     }
 
@@ -117,6 +116,35 @@ mod tests {
             assert_eq!(
                 cache.lookup(&key(1), &changed[..]).unwrap(),
                 Lookup::Miss(changed)
+            );
+        }
+    }
+
+    #[test]
+    fn short_reads_and_interrupts_preserve_bytes_across_cache_hits() {
+        struct Fragmented<'a>(&'a [u8], bool);
+
+        impl Read for Fragmented<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.1 = !self.1;
+                if self.1 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                let len = buf.len().min(3);
+                self.0.read(&mut buf[..len])
+            }
+        }
+
+        let mut cache = ComponentCache::new();
+        cache.insert(key(1), b"abcdefg".to_vec(), 7);
+        for (source, expected) in [
+            (&b"abcdefg"[..], Lookup::Hit(&7)),
+            (b"abcDefghij", Lookup::Miss(b"abcDefghij".to_vec())),
+            (b"abcde", Lookup::Miss(b"abcde".to_vec())),
+        ] {
+            assert_eq!(
+                cache.lookup(&key(1), Fragmented(source, false)).unwrap(),
+                expected
             );
         }
     }
