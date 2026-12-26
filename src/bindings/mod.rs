@@ -50,21 +50,20 @@ pub struct TupleIteratorImpl {
     tuple: *mut ffi::types::BoxTupleT,
 }
 
-pub mod error;
+mod error;
 pub(crate) mod handles;
-pub mod helpers;
-pub mod index;
-pub mod key_def;
-pub mod lua_callback;
-pub mod metrics;
-pub mod msgpack;
-pub mod say;
-pub mod sequence;
-pub mod session;
-pub mod ttbox;
-pub mod tuple;
-pub mod tuple_format;
-pub mod txn;
-pub mod types;
-
-pub mod zlib;
+mod helpers;
+mod index;
+mod key_def;
+pub(crate) mod lua_callback;
+mod metrics;
+mod msgpack;
+mod say;
+mod sequence;
+mod session;
+mod ttbox;
+mod tuple;
+mod tuple_format;
+mod txn;
+mod types;
+mod zlib;
