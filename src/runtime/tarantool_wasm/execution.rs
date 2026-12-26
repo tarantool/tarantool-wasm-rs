@@ -1,15 +1,21 @@
 use super::*;
 
+// The registry must keep an unjoined command cancellable at shutdown, even
+// after Lua collects its handle. The last of the worker and handle removes it.
+struct RunRegistration(u64);
+
+impl Drop for RunRegistration {
+    fn drop(&mut self) {
+        runtime_state.runs.write().unwrap().remove(&self.0);
+    }
+}
+
 pub(crate) struct WasmRunHandle {
-    run_id: u64,
+    _registration: Arc<RunRegistration>,
     entry: Arc<WasmRunEntry>,
 }
 
 impl WasmRunHandle {
-    fn new(run_id: u64, entry: Arc<WasmRunEntry>) -> Self {
-        Self { run_id, entry }
-    }
-
     pub(crate) fn prepare_join(&self, cancel: bool) -> Result<()> {
         reentrancy::check_worker_wait(&self.entry.join_handle, "background run")?;
         if cancel {
@@ -27,21 +33,17 @@ impl WasmRunHandle {
             .is_none_or(JoinHandle::is_finished)
     }
 
-    pub(crate) fn join(&mut self) -> Result<()> {
-        let handle = self.take_join_handle()?;
-        handle
-            .join()
-            .unwrap_or_else(|_| Err(anyhow!("thread panicked")))
-    }
-
-    pub(crate) fn take_join_handle(&mut self) -> Result<JoinHandle<Result<()>>> {
-        runtime_state.runs.write().unwrap().remove(&self.run_id);
-        self.entry
+    pub(crate) fn join(self) -> Result<()> {
+        let handle = self
+            .entry
             .join_handle
             .lock()
             .unwrap()
             .take()
-            .ok_or_else(|| anyhow!("join handle already taken"))
+            .ok_or_else(|| anyhow!("join handle already taken"))?;
+        handle
+            .join()
+            .unwrap_or_else(|_| Err(anyhow!("thread panicked")))
     }
 }
 
@@ -287,8 +289,14 @@ pub async fn tt_wasm_run_module(
 ) -> Result<WasmRunHandle> {
     lifecycle::ensure_running()?;
     let execution = ModuleExecution::get(&module_uid, config)?;
-    let (handle, cancel_tx) = start_command("wasm", execution, None, WasmFiber::block_on).await?;
     let run_id = runtime_state.next_run_uid.fetch_add(1, Ordering::Relaxed);
+    let registration = Arc::new(RunRegistration(run_id));
+    let worker_registration = Arc::clone(&registration);
+    let (handle, cancel_tx) = start_command("wasm", execution, None, move |fiber| {
+        let _registration = worker_registration;
+        fiber.block_on()
+    })
+    .await?;
     let entry = Arc::new(WasmRunEntry {
         cancel_tx,
         join_handle: Mutex::new(Some(handle)),
@@ -298,7 +306,10 @@ pub async fn tt_wasm_run_module(
         .write()
         .unwrap()
         .insert(run_id, Arc::clone(&entry));
-    Ok(WasmRunHandle::new(run_id, entry))
+    Ok(WasmRunHandle {
+        _registration: registration,
+        entry,
+    })
 }
 
 fn submit_stateless<T>(

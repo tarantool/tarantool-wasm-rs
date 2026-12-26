@@ -11,7 +11,7 @@ local g = t.group('lifecycle_wait', t.helpers.matrix({
             'different_config', 'close_session', 'drop', 'drop_interpreter', 'reload_interpreter',
             'drop_during_open', 'drop_with_saved_proxy', 'concurrent_sessions',
             'mixed_startup', 'load_config_snapshot', 'cancel_startup', 'cancel_stateless', 'cancel_cpu',
-            'crossing_callbacks', 'run_startup', 'join_from_callback',
+            'crossing_callbacks', 'run_startup', 'join_from_callback', 'detached_run',
             'cancel_initialization', 'drop_during_recovery', 'stale_interpreter'},
 }))
 

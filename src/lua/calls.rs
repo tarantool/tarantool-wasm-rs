@@ -46,7 +46,7 @@ async fn run(lua: Lua, args: LuaMultiValue) -> LuaResult<WasmJoinHandle> {
         .map_err(LuaError::runtime)
 }
 
-fn finish_run(_: &Lua, mut handle: WasmJoinHandle) -> LuaResult<bool> {
+fn finish_run(_: &Lua, handle: WasmJoinHandle) -> LuaResult<bool> {
     handle.0.join().map_err(LuaError::runtime)?;
     Ok(true)
 }

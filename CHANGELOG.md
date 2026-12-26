@@ -38,6 +38,8 @@ initialization.
 
 `wasm.run` and `wasm.pipe.spawn` yield during startup. Cancelling the
 waiting fiber requests cancellation of the command.
+`wasm.stats().current.runs` stops counting detached commands when they
+finish.
 
 Writes to guest stdin now report a closed pipe after the guest exits.
 `read_any` can drain one stream while another fiber reads the other.
