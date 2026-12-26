@@ -128,8 +128,6 @@ pub(crate) struct WasmStates {
     pub(crate) http: WasiHttpCtx,
     pub(crate) tls: WasiTlsCtx,
     pub(crate) executor: Executor,
-    pub(crate) tx_fiber: Option<Arc<TxFiber>>,
-    pub(crate) tx_mode: TxMode,
     pub(crate) caller_session_id: Option<u64>,
     pub(crate) instance_thread_id: ThreadId,
     caller_chain: CallChain,
@@ -211,8 +209,6 @@ impl WasmStates {
             http: WasiHttpCtx::new(),
             tls: WasiTlsCtxBuilder::new().build(),
             executor: Executor::TxPush, // start outside the transaction
-            tx_fiber: None,
-            tx_mode: TxMode::None,
             caller_session_id: None,
             instance_thread_id: thread::current().id(),
             caller_chain: Vec::new(),
@@ -330,38 +326,28 @@ impl SyncWasmStates {
     /// Must be called from outside the TX thread: spawning the fiber pushes work
     /// onto TX. Returns an error if that submission fails.
     pub fn begin_tx(&mut self) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
-        // Reuse an existing fiber: a second `begin` without an intervening
-        // commit/rollback must reach the same fiber so Tarantool reports the
-        // duplicate begin, rather than silently spawning a new transaction and
-        // orphaning the first.
-        if state.tx_fiber.is_none() {
-            // `TxFiber::spawn` submits to TX; safe from the guest's OS thread.
-            // The spawn callback never touches `WasmStates`, so holding the
-            // lock here cannot deadlock it.
-            state.tx_fiber = Some(TxFiber::spawn()?);
+        let state = self.state.get_mut().unwrap();
+        // A duplicate begin must reach the existing transaction's owner.
+        if matches!(state.executor, Executor::TxPush) {
+            state.executor = Executor::TxFiber(TxFiber::spawn()?);
         }
-        let fiber = Arc::clone(state.tx_fiber.as_ref().unwrap());
-        state.tx_mode = TxMode::Started;
-        state.executor = Executor::TxFiber(fiber);
         Ok(())
     }
 
     pub fn end_tx(&mut self) {
-        let mut state = self.state.lock().unwrap();
-        state.tx_mode = TxMode::None;
-        state.executor = Executor::TxPush;
-        // Dropping the handle closes the job channel; the fiber rolls back any
-        // still-open transaction and exits.
-        state.tx_fiber = None;
+        // Closing the job channel lets the owner roll back any open transaction.
+        self.state.get_mut().unwrap().executor = Executor::TxPush;
     }
 
-    pub(crate) fn executor(&self) -> ChainedExecutor {
-        let state = self.state.lock().unwrap();
+    pub(crate) fn executor(&mut self) -> ChainedExecutor {
+        let state = self.state.get_mut().unwrap();
         let mut call_chain = Vec::with_capacity(state.caller_chain.len() + 1);
         call_chain.extend_from_slice(&state.caller_chain);
         call_chain.push(state.instance_thread_id);
-        ChainedExecutor::new(state.executor.clone(), call_chain)
+        ChainedExecutor {
+            inner: state.executor.clone(),
+            call_chain,
+        }
     }
     pub(crate) fn caller_session_id(&self) -> Option<u64> {
         self.state.lock().unwrap().caller_session_id
