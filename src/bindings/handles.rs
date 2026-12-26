@@ -97,15 +97,7 @@ impl NativeHandles {
     }
 
     fn retain_tuple(&mut self, handle: u64) -> Result<u64, BoxError> {
-        let entry = self
-            .tuples
-            .get_mut(&handle)
-            .ok_or_else(|| invalid_handle("box-tuple", handle))?;
-        entry.refs = entry
-            .refs
-            .checked_add(1)
-            .ok_or_else(|| unknown_error("box-tuple reference count overflow"))?;
-        Ok(entry.ptr)
+        retain_ref_counted(&mut self.tuples, "box-tuple", handle).map(|entry| entry.ptr)
     }
 
     fn release_tuple(&mut self, handle: u64) -> Result<u64, BoxError> {
@@ -113,15 +105,8 @@ impl NativeHandles {
     }
 
     fn retain_tuple_format(&mut self, handle: u64) -> Result<(u64, bool), BoxError> {
-        let entry = self
-            .tuple_formats
-            .get_mut(&handle)
-            .ok_or_else(|| invalid_handle("tuple-format", handle))?;
-        entry.refs = entry
-            .refs
-            .checked_add(1)
-            .ok_or_else(|| unknown_error("tuple-format reference count overflow"))?;
-        Ok((entry.ptr, entry.native_owned))
+        retain_ref_counted(&mut self.tuple_formats, "tuple-format", handle)
+            .map(|entry| (entry.ptr, entry.native_owned))
     }
 
     fn release_tuple_format(&mut self, handle: u64) -> Result<(u64, bool), BoxError> {
@@ -134,6 +119,21 @@ impl NativeHandles {
             .remove(&handle)
             .ok_or_else(|| invalid_handle("key-def", handle))
     }
+}
+
+fn retain_ref_counted(
+    entries: &mut HashMap<u64, RefCountedHandle>,
+    kind: &'static str,
+    handle: u64,
+) -> Result<RefCountedHandle, BoxError> {
+    let entry = entries
+        .get_mut(&handle)
+        .ok_or_else(|| invalid_handle(kind, handle))?;
+    entry.refs = entry
+        .refs
+        .checked_add(1)
+        .ok_or_else(|| unknown_error(format!("{kind} reference count overflow")))?;
+    Ok(*entry)
 }
 
 fn release_ref_counted(
@@ -306,7 +306,7 @@ impl SyncWasmStates {
 
 #[cfg(test)]
 mod tests {
-    use super::{release_ref_counted, RefCountedHandle};
+    use super::{release_ref_counted, retain_ref_counted, RefCountedHandle};
     use std::collections::HashMap;
 
     #[test]
@@ -329,5 +329,46 @@ mod tests {
         assert_eq!(second.ptr, 0x70);
         assert_eq!(second.refs, 0);
         assert!(!entries.contains_key(&7));
+        assert!(release_ref_counted(&mut entries, "box-tuple", 7).is_err());
+        assert!(retain_ref_counted(&mut entries, "box-tuple", 7).is_err());
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn tuple_format_references_preserve_native_ownership() {
+        for native_owned in [false, true] {
+            let mut entries = HashMap::from([(
+                1,
+                RefCountedHandle {
+                    ptr: 42,
+                    refs: 1,
+                    native_owned,
+                },
+            )]);
+            let entry = retain_ref_counted(&mut entries, "tuple-format", 1).unwrap();
+            assert_eq!((entry.refs, entry.native_owned), (2, native_owned));
+            for remaining in [1, 0] {
+                let entry = release_ref_counted(&mut entries, "tuple-format", 1).unwrap();
+                assert_eq!(
+                    (entry.ptr, entry.refs, entry.native_owned),
+                    (42, remaining, native_owned)
+                );
+            }
+            assert!(entries.is_empty());
+        }
+    }
+
+    #[test]
+    fn retain_overflow_leaves_the_count_unchanged() {
+        let mut entries = HashMap::from([(
+            1,
+            RefCountedHandle {
+                ptr: 42,
+                refs: u64::MAX,
+                native_owned: true,
+            },
+        )]);
+        assert!(retain_ref_counted(&mut entries, "box-tuple", 1).is_err());
+        assert_eq!(entries[&1].refs, u64::MAX);
     }
 }
