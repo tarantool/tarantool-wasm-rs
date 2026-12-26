@@ -75,7 +75,7 @@ pub(super) struct RuntimeState {
     cache: Option<Cache>,
     linkers: [OnceLock<Result<Linker<SyncWasmStates>>>; 2],
     pub(super) loader: Mutex<Option<ComponentLoader>>,
-    pub modules: RwLock<HashMap<String, LoadedModule>>,
+    pub modules: RwLock<hashbrown::HashMap<String, LoadedModule>>,
     pub shared_interpreters: RwLock<HashMap<String, Arc<SharedInterpreterEntry>>>,
     pub sessions: RwLock<HashMap<String, Arc<WasmSession>>>,
     pub runs: RwLock<HashMap<u64, Arc<WasmRunEntry>>>,
@@ -98,7 +98,7 @@ impl RuntimeState {
                 None
             }
         };
-        let modules = RwLock::new(HashMap::new());
+        let modules = RwLock::new(hashbrown::HashMap::new());
         let shared_interpreters = RwLock::new(HashMap::new());
         let sessions = RwLock::new(HashMap::new());
         let runs = RwLock::new(HashMap::new());
