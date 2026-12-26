@@ -14,7 +14,8 @@ immediately and leaves the result to that fiber.
 
 ### Fixes
 
-Concurrent loads of the same interpreter share one instance.
+Concurrent loads of the same interpreter share one instance. Equivalent
+IPv6 spellings in `allowed_ips` now match across loads.
 
 `wasm.drop` no longer leaks sessions opened concurrently or hangs when
 another fiber calls a saved interpreter proxy.

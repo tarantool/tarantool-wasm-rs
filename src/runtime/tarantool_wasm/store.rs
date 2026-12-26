@@ -4,7 +4,46 @@ use super::*;
 use crate::bindings::handles::NativeHandles;
 use crate::runtime::tx_fiber::TxFiber;
 
-use std::{num::NonZeroUsize, sync::Arc};
+use std::{
+    num::NonZeroUsize,
+    sync::{Arc, OnceLock},
+};
+
+/// Build the lookup table on the first socket check, off TX. All stores
+/// using this configuration share it.
+#[derive(Clone, Debug)]
+pub struct AllowList<T> {
+    entries: Vec<T>,
+    index: OnceLock<HashSet<T>>,
+}
+
+impl<T> From<Vec<T>> for AllowList<T> {
+    fn from(entries: Vec<T>) -> Self {
+        Self {
+            entries,
+            index: OnceLock::new(),
+        }
+    }
+}
+
+// Interpreter configuration equality must not depend on prior socket use.
+impl<T: PartialEq> PartialEq for AllowList<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
+}
+
+impl<T: Eq> Eq for AllowList<T> {}
+
+impl<T: Copy + Eq + std::hash::Hash> AllowList<T> {
+    fn allows(&self, value: T) -> bool {
+        self.entries.is_empty()
+            || self
+                .index
+                .get_or_init(|| self.entries.iter().copied().collect())
+                .contains(&value)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Configuration options controlling how a module is executed.
@@ -38,9 +77,9 @@ pub struct WasmConfig {
     /// Allow creating UDP sockets.
     pub allow_udp: bool,
     /// Restrict networking to these IP addresses.
-    pub allowed_ips: Vec<String>,
+    pub allowed_ips: AllowList<IpAddr>,
     /// Restrict networking to these ports.
-    pub allowed_ports: Vec<u16>,
+    pub allowed_ports: AllowList<u16>,
     /// Directories pre-opened for WASI with their permissions.
     pub preopened_dirs: Vec<(String, String, FsPerms)>,
     /// Maximum amount of linear memory a module may allocate.
@@ -70,8 +109,8 @@ impl Default for WasmConfig {
             allow_ip_name_lookup: true,
             allow_tcp: true,
             allow_udp: true,
-            allowed_ips: Vec::new(),
-            allowed_ports: Vec::new(),
+            allowed_ips: Vec::new().into(),
+            allowed_ports: Vec::new().into(),
             preopened_dirs: Vec::new(),
             memory_limit: None,
             max_instructions: None,
@@ -103,7 +142,7 @@ pub(super) enum StoreIo<'a> {
 }
 
 impl WasmStates {
-    fn new(config: &WasmConfig, io: StoreIo<'_>) -> Result<Self> {
+    fn new(config: &Arc<WasmConfig>, io: StoreIo<'_>) -> Result<Self> {
         let table = ResourceTable::new();
         let mut builder = WasiCtxBuilder::new();
         match io {
@@ -125,24 +164,15 @@ impl WasmStates {
         if config.inherit_network {
             builder.inherit_network();
 
-            let allow_all_ips = config.allowed_ips.is_empty();
-            let allowed_ips: HashSet<IpAddr> = config
-                .allowed_ips
-                .iter()
-                .map(|ip| {
-                    ip.parse::<IpAddr>()
-                        .with_context(|| format!("invalid allowed IP address `{ip}`"))
-                })
-                .collect::<Result<_>>()?;
-            let allow_all_ports = config.allowed_ports.is_empty();
-            let allowed_ports: HashSet<u16> = config.allowed_ports.iter().copied().collect();
+            let network = Arc::clone(config);
             builder.socket_addr_check(move |addr, reason| {
                 let implicit_bind = addr.ip().is_unspecified()
                     && addr.port() == 0
                     && matches!(reason, SocketAddrUse::TcpBind | SocketAddrUse::UdpBind);
-                let ip_allowed = allow_all_ips || allowed_ips.contains(&addr.ip());
-                let port_allowed = allow_all_ports || allowed_ports.contains(&addr.port());
-                Box::pin(async move { implicit_bind || ip_allowed && port_allowed })
+                let allowed = implicit_bind
+                    || network.allowed_ips.allows(addr.ip())
+                        && network.allowed_ports.allows(addr.port());
+                Box::pin(async move { allowed })
             });
         }
         builder
@@ -279,7 +309,7 @@ impl ResourceLimiter for TrackingStoreLimits {
 }
 
 impl SyncWasmStates {
-    fn new(config: &WasmConfig, io: StoreIo<'_>) -> Result<Self> {
+    fn new(config: &Arc<WasmConfig>, io: StoreIo<'_>) -> Result<Self> {
         let mut builder = StoreLimitsBuilder::new();
         if let Some(limit) = config.memory_limit {
             builder = builder.memory_size(limit);
@@ -448,4 +478,23 @@ pub(super) async fn instantiate_with_call_chain(
     let result = instance_pre.instantiate_async(&mut *store).await;
     store.data_mut().leave_call();
     result.map_err(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn socket_checks_do_not_change_shared_config_equality() {
+        let config = WasmConfig {
+            allowed_ports: vec![80, 443].into(),
+            ..WasmConfig::default()
+        };
+        let other = config.clone();
+        assert!(config.allowed_ips.allows(IpAddr::from([127, 0, 0, 1])));
+        assert!(config.allowed_ports.allows(443));
+        assert!(!config.allowed_ports.allows(8080));
+        assert_eq!(config, other);
+        assert_ne!(config, WasmConfig::default());
+    }
 }
