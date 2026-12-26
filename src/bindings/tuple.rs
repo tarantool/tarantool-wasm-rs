@@ -1,4 +1,5 @@
 use crate::bindings::error::handle_tarantool_error;
+use crate::bindings::handles::{NativeTupleFormat, OwnedTuple};
 use crate::bindings::helpers::{
     debug_assert_tx_thread, illegal_params, state_lock_poisoned, unknown_error, validate_array,
 };
@@ -12,13 +13,8 @@ use crate::ffi;
 use crate::runtime::tarantool_wasm::SyncWasmStates;
 use crate::runtime::tx::run_on_tx_detached;
 
+use tarantool::tuple::Tuple;
 use wasmtime::component::Resource;
-
-fn tuple_into_ptr(tuple: tarantool::tuple::Tuple) -> u64 {
-    let ptr = tuple.as_ptr() as u64;
-    std::mem::forget(tuple);
-    ptr
-}
 
 fn copy_msgpack_value(tuple: u64, field: *const u8) -> Result<Vec<u8>, BoxError> {
     let mut size = 0;
@@ -45,7 +41,7 @@ fn copy_msgpack_value(tuple: u64, field: *const u8) -> Result<Vec<u8>, BoxError>
 impl box_tuple::Host for SyncWasmStates {
     async fn new(&mut self, data: Vec<u8>) -> Result<BoxTuple, BoxError> {
         let data = validate_array(data)?;
-        let ptr = self
+        let tuple = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
@@ -59,37 +55,26 @@ impl box_tuple::Host for SyncWasmStates {
                         range.end.cast(),
                     )
                 };
-                tarantool::tuple::Tuple::try_from_ptr(ptr)
-                    .map(tuple_into_ptr)
+                Tuple::try_from_ptr(ptr)
+                    .map(OwnedTuple::from)
                     .ok_or_else(handle_tarantool_error)
             })
             .await?;
-        self.register_tuple(ptr)
+        self.register_tuple(tuple)
     }
 
     async fn retain(&mut self, t: BoxTuple) -> wasmtime::Result<()> {
-        let ptr = self
-            .retain_tuple_handle(t)
-            .map_err(|err| wasmtime::Error::msg(err.message))?;
-        self.executor()
-            .execute(move || {
-                debug_assert_tx_thread();
-                unsafe { ffi::tuple::box_tuple_ref(ptr as *mut _) };
-            })
-            .await;
-        Ok(())
+        self.retain_tuple_handle(t)
+            .map_err(|err| wasmtime::Error::msg(err.message))
     }
 
     async fn release(&mut self, t: BoxTuple) -> wasmtime::Result<()> {
-        let ptr = self
+        if let Some(tuple) = self
             .release_tuple_handle(t)
-            .map_err(|err| wasmtime::Error::msg(err.message))?;
-        self.executor()
-            .execute(move || {
-                debug_assert_tx_thread();
-                unsafe { ffi::tuple::box_tuple_unref(ptr as *mut _) };
-            })
-            .await;
+            .map_err(|err| wasmtime::Error::msg(err.message))?
+        {
+            self.executor().execute(move || drop(tuple)).await;
+        }
         Ok(())
     }
 
@@ -142,16 +127,19 @@ impl box_tuple::Host for SyncWasmStates {
         let tuple_ptr = self
             .tuple_ptr(t)
             .map_err(|err| wasmtime::Error::msg(err.message))?;
-        let format_ptr = self
+        let format = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
                 let ptr = unsafe { ffi::tuple::box_tuple_format(tuple_ptr as *mut _) };
                 unsafe { ffi::tuple::box_tuple_format_ref(ptr) };
-                ptr as u64
+                NativeTupleFormat {
+                    ptr: ptr as u64,
+                    owned: true,
+                }
             })
             .await;
-        self.register_tuple_format(format_ptr, true)
+        self.register_tuple_format(format)
             .map_err(|err| wasmtime::Error::msg(err.message))
     }
 
@@ -201,7 +189,7 @@ impl box_tuple::Host for SyncWasmStates {
     async fn update(&mut self, t: BoxTuple, expr: Vec<u8>) -> Result<BoxTuple, BoxError> {
         let expr = validate_array(expr)?;
         let tuple = self.tuple_ptr(t)?;
-        let ptr = self
+        let tuple = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
@@ -213,23 +201,18 @@ impl box_tuple::Host for SyncWasmStates {
                         expr.as_ptr().add(expr.len()),
                     )
                 };
-                if ptr.is_null() {
-                    return Err(handle_tarantool_error());
-                }
-                let rc = unsafe { ffi::tuple::box_tuple_ref(ptr) };
-                if rc != 0 {
-                    return Err(handle_tarantool_error());
-                }
-                Ok(ptr as u64)
+                Tuple::try_from_ptr(ptr.cast())
+                    .map(OwnedTuple::from)
+                    .ok_or_else(handle_tarantool_error)
             })
             .await?;
-        self.register_tuple(ptr)
+        self.register_tuple(tuple)
     }
 
     async fn upsert(&mut self, t: BoxTuple, expr: Vec<u8>) -> Result<BoxTuple, BoxError> {
         let expr = validate_array(expr)?;
         let tuple = self.tuple_ptr(t)?;
-        let ptr = self
+        let tuple = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
@@ -241,17 +224,12 @@ impl box_tuple::Host for SyncWasmStates {
                         expr.as_ptr().add(expr.len()),
                     )
                 };
-                if ptr.is_null() {
-                    return Err(handle_tarantool_error());
-                }
-                let rc = unsafe { ffi::tuple::box_tuple_ref(ptr) };
-                if rc != 0 {
-                    return Err(handle_tarantool_error());
-                }
-                Ok(ptr as u64)
+                Tuple::try_from_ptr(ptr.cast())
+                    .map(OwnedTuple::from)
+                    .ok_or_else(handle_tarantool_error)
             })
             .await?;
-        self.register_tuple(ptr)
+        self.register_tuple(tuple)
     }
 
     async fn validate(&mut self, t: BoxTuple, format: TupleFormat) -> Result<(), BoxError> {

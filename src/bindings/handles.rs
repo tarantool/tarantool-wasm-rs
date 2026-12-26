@@ -1,23 +1,58 @@
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
+use std::sync::Arc;
 
 use crate::bindings::helpers::{state_lock_poisoned, unknown_error};
+use crate::bindings::key_def::NativeKeyDef;
 use crate::bindings::tarantool::tarantool::types::{BoxError, BoxTuple, KeyDef, TupleFormat};
 use crate::ffi;
 use crate::runtime::tarantool_wasm::SyncWasmStates;
 use crate::runtime::tx::run_on_tx_detached;
 
-#[derive(Clone, Copy)]
-struct RefCountedHandle {
-    ptr: u64,
+/// Cancellation can drop a reply before its native reference reaches the table.
+pub(super) struct OwnedTuple(u64);
+
+impl From<tarantool::tuple::Tuple> for OwnedTuple {
+    fn from(tuple: tarantool::tuple::Tuple) -> Self {
+        let ptr = tuple.as_ptr() as u64;
+        std::mem::forget(tuple);
+        Self(ptr)
+    }
+}
+
+impl Drop for OwnedTuple {
+    fn drop(&mut self) {
+        let ptr = self.0;
+        run_on_tx_detached(move || unsafe { ffi::tuple::box_tuple_unref(ptr as *mut _) });
+    }
+}
+
+pub(super) struct NativeTupleFormat {
+    pub(super) ptr: u64,
+    pub(super) owned: bool,
+}
+
+impl Drop for NativeTupleFormat {
+    fn drop(&mut self) {
+        if self.owned {
+            let ptr = self.ptr;
+            run_on_tx_detached(move || unsafe {
+                ffi::tuple::box_tuple_format_unref(ptr as *mut _)
+            });
+        }
+    }
+}
+
+// Guest aliases share one native owner until the last guest release.
+struct RefCounted<T> {
+    value: T,
     refs: u64,
-    native_owned: bool,
 }
 
 pub(crate) struct NativeHandles {
     next: u64,
-    tuples: HashMap<u64, RefCountedHandle>,
-    key_defs: HashMap<u64, u64>,
-    tuple_formats: HashMap<u64, RefCountedHandle>,
+    tuples: HashMap<u64, RefCounted<OwnedTuple>>,
+    key_defs: HashMap<u64, NativeKeyDef>,
+    tuple_formats: HashMap<u64, RefCounted<NativeTupleFormat>>,
 }
 
 impl NativeHandles {
@@ -38,94 +73,13 @@ impl NativeHandles {
             .ok_or_else(|| unknown_error("native handle space exhausted"))?;
         Ok(handle)
     }
-
-    fn insert_tuple(&mut self, ptr: u64) -> Result<BoxTuple, BoxError> {
-        let handle = self.next_handle()?;
-        self.tuples.insert(
-            handle,
-            RefCountedHandle {
-                ptr,
-                refs: 1,
-                native_owned: true,
-            },
-        );
-        Ok(BoxTuple { handle })
-    }
-
-    fn insert_key_def(&mut self, ptr: u64) -> Result<KeyDef, BoxError> {
-        let handle = self.next_handle()?;
-        self.key_defs.insert(handle, ptr);
-        Ok(KeyDef { handle })
-    }
-
-    fn insert_tuple_format(
-        &mut self,
-        ptr: u64,
-        native_owned: bool,
-    ) -> Result<TupleFormat, BoxError> {
-        let handle = self.next_handle()?;
-        self.tuple_formats.insert(
-            handle,
-            RefCountedHandle {
-                ptr,
-                refs: 1,
-                native_owned,
-            },
-        );
-        Ok(TupleFormat { handle })
-    }
-
-    fn tuple_ptr(&self, handle: u64) -> Result<u64, BoxError> {
-        self.tuples
-            .get(&handle)
-            .map(|entry| entry.ptr)
-            .ok_or_else(|| invalid_handle("box-tuple", handle))
-    }
-
-    fn key_def_ptr(&self, handle: u64) -> Result<u64, BoxError> {
-        self.key_defs
-            .get(&handle)
-            .copied()
-            .ok_or_else(|| invalid_handle("key-def", handle))
-    }
-
-    fn tuple_format_ptr(&self, handle: u64) -> Result<u64, BoxError> {
-        self.tuple_formats
-            .get(&handle)
-            .map(|entry| entry.ptr)
-            .ok_or_else(|| invalid_handle("tuple-format", handle))
-    }
-
-    fn retain_tuple(&mut self, handle: u64) -> Result<u64, BoxError> {
-        retain_ref_counted(&mut self.tuples, "box-tuple", handle).map(|entry| entry.ptr)
-    }
-
-    fn release_tuple(&mut self, handle: u64) -> Result<u64, BoxError> {
-        release_ref_counted(&mut self.tuples, "box-tuple", handle).map(|entry| entry.ptr)
-    }
-
-    fn retain_tuple_format(&mut self, handle: u64) -> Result<(u64, bool), BoxError> {
-        retain_ref_counted(&mut self.tuple_formats, "tuple-format", handle)
-            .map(|entry| (entry.ptr, entry.native_owned))
-    }
-
-    fn release_tuple_format(&mut self, handle: u64) -> Result<(u64, bool), BoxError> {
-        release_ref_counted(&mut self.tuple_formats, "tuple-format", handle)
-            .map(|entry| (entry.ptr, entry.native_owned))
-    }
-
-    fn release_key_def(&mut self, handle: u64) -> Result<u64, BoxError> {
-        self.key_defs
-            .remove(&handle)
-            .ok_or_else(|| invalid_handle("key-def", handle))
-    }
 }
 
-fn retain_ref_counted(
-    entries: &mut HashMap<u64, RefCountedHandle>,
+fn retain_ref_counted<T>(
+    entries: &mut HashMap<u64, RefCounted<T>>,
     kind: &'static str,
     handle: u64,
-) -> Result<RefCountedHandle, BoxError> {
+) -> Result<(), BoxError> {
     let entry = entries
         .get_mut(&handle)
         .ok_or_else(|| invalid_handle(kind, handle))?;
@@ -133,23 +87,19 @@ fn retain_ref_counted(
         .refs
         .checked_add(1)
         .ok_or_else(|| unknown_error(format!("{kind} reference count overflow")))?;
-    Ok(*entry)
+    Ok(())
 }
 
-fn release_ref_counted(
-    entries: &mut HashMap<u64, RefCountedHandle>,
+fn release_ref_counted<T>(
+    entries: &mut HashMap<u64, RefCounted<T>>,
     kind: &'static str,
     handle: u64,
-) -> Result<RefCountedHandle, BoxError> {
-    let entry = entries
-        .get_mut(&handle)
-        .ok_or_else(|| invalid_handle(kind, handle))?;
-    entry.refs -= 1;
-    let released = *entry;
-    if entry.refs == 0 {
-        entries.remove(&handle);
-    }
-    Ok(released)
+) -> Result<Option<T>, BoxError> {
+    let Entry::Occupied(mut entry) = entries.entry(handle) else {
+        return Err(invalid_handle(kind, handle));
+    };
+    entry.get_mut().refs -= 1;
+    Ok((entry.get().refs == 0).then(|| entry.remove().value))
 }
 
 fn invalid_handle(kind: &str, handle: u64) -> BoxError {
@@ -158,177 +108,151 @@ fn invalid_handle(kind: &str, handle: u64) -> BoxError {
 
 impl Drop for NativeHandles {
     fn drop(&mut self) {
-        let tuples = self
-            .tuples
-            .drain()
-            .map(|(_, entry)| entry)
-            .collect::<Vec<_>>();
-        let key_defs = self
-            .key_defs
-            .drain()
-            .map(|(_, ptr)| ptr)
-            .collect::<Vec<_>>();
-        let tuple_formats = self
-            .tuple_formats
-            .drain()
-            .map(|(_, entry)| entry)
-            .filter(|entry| entry.native_owned)
-            .collect::<Vec<_>>();
-
-        run_on_tx_detached(move || unsafe {
-            for entry in tuples {
-                for _ in 0..entry.refs {
-                    ffi::tuple::box_tuple_unref(entry.ptr as *mut _);
-                }
-            }
-            for ptr in key_defs {
-                ffi::tuple::box_key_def_delete(ptr as *mut _);
-            }
-            for entry in tuple_formats {
-                for _ in 0..entry.refs {
-                    ffi::tuple::box_tuple_format_unref(entry.ptr as *mut _);
-                }
-            }
-        });
+        if self.tuples.is_empty() && self.key_defs.is_empty() && self.tuple_formats.is_empty() {
+            return;
+        }
+        // Batch cleanup into one TX submission, even for large abandoned stores.
+        let tuples = std::mem::take(&mut self.tuples);
+        let key_defs = std::mem::take(&mut self.key_defs);
+        let formats = std::mem::take(&mut self.tuple_formats);
+        run_on_tx_detached(move || drop((tuples, key_defs, formats)));
     }
 }
 
 impl SyncWasmStates {
-    pub(crate) fn register_tuple(&self, ptr: u64) -> Result<BoxTuple, BoxError> {
-        let result = match self.state.lock() {
-            Ok(mut state) => state.handles.insert_tuple(ptr),
-            Err(_) => Err(state_lock_poisoned()),
-        };
-        if result.is_err() {
-            run_on_tx_detached(move || unsafe { ffi::tuple::box_tuple_unref(ptr as *mut _) });
-        }
-        result
+    fn handles_mut(&mut self) -> Result<&mut NativeHandles, BoxError> {
+        let state = self.state.get_mut().map_err(|_| state_lock_poisoned())?;
+        // Host calls are serialized. The TX job releases its reference before replying.
+        Arc::get_mut(&mut state.handles)
+            .ok_or_else(|| unknown_error("native handles are still in use by TX"))
     }
 
-    pub(crate) fn register_key_def(&self, ptr: u64) -> Result<KeyDef, BoxError> {
-        let result = match self.state.lock() {
-            Ok(mut state) => state.handles.insert_key_def(ptr),
-            Err(_) => Err(state_lock_poisoned()),
-        };
-        if result.is_err() {
-            run_on_tx_detached(move || unsafe { ffi::tuple::box_key_def_delete(ptr as *mut _) });
-        }
-        result
+    pub(super) fn key_def(&mut self, key_def: KeyDef) -> Result<&NativeKeyDef, BoxError> {
+        self.handles_mut()?
+            .key_defs
+            .get(&key_def.handle)
+            .ok_or_else(|| invalid_handle("key-def", key_def.handle))
     }
 
-    pub(crate) fn register_tuple_format(
-        &self,
-        ptr: u64,
-        native_owned: bool,
+    pub(super) fn key_def_ptr(&mut self, key_def: KeyDef) -> Result<u64, BoxError> {
+        Ok(self.key_def(key_def)?.ptr)
+    }
+
+    pub(super) fn release_key_def_handle(
+        &mut self,
+        key_def: KeyDef,
+    ) -> Result<NativeKeyDef, BoxError> {
+        self.handles_mut()?
+            .key_defs
+            .remove(&key_def.handle)
+            .ok_or_else(|| invalid_handle("key-def", key_def.handle))
+    }
+
+    pub(super) fn register_key_def(&mut self, value: NativeKeyDef) -> Result<KeyDef, BoxError> {
+        let handles = self.handles_mut()?;
+        let handle = handles.next_handle()?;
+        handles.key_defs.insert(handle, value);
+        Ok(KeyDef { handle })
+    }
+
+    pub(super) fn register_tuple(&mut self, value: OwnedTuple) -> Result<BoxTuple, BoxError> {
+        let handles = self.handles_mut()?;
+        let handle = handles.next_handle()?;
+        handles.tuples.insert(handle, RefCounted { value, refs: 1 });
+        Ok(BoxTuple { handle })
+    }
+
+    pub(super) fn tuple_ptr(&mut self, tuple: BoxTuple) -> Result<u64, BoxError> {
+        self.handles_mut()?
+            .tuples
+            .get(&tuple.handle)
+            .map(|entry| entry.value.0)
+            .ok_or_else(|| invalid_handle("box-tuple", tuple.handle))
+    }
+
+    pub(super) fn retain_tuple_handle(&mut self, tuple: BoxTuple) -> Result<(), BoxError> {
+        retain_ref_counted(&mut self.handles_mut()?.tuples, "box-tuple", tuple.handle)
+    }
+
+    pub(super) fn release_tuple_handle(
+        &mut self,
+        tuple: BoxTuple,
+    ) -> Result<Option<OwnedTuple>, BoxError> {
+        release_ref_counted(&mut self.handles_mut()?.tuples, "box-tuple", tuple.handle)
+    }
+
+    pub(super) fn register_tuple_format(
+        &mut self,
+        value: NativeTupleFormat,
     ) -> Result<TupleFormat, BoxError> {
-        let result = match self.state.lock() {
-            Ok(mut state) => state.handles.insert_tuple_format(ptr, native_owned),
-            Err(_) => Err(state_lock_poisoned()),
-        };
-        if result.is_err() && native_owned {
-            run_on_tx_detached(move || unsafe {
-                ffi::tuple::box_tuple_format_unref(ptr as *mut _)
-            });
-        }
-        result
+        let handles = self.handles_mut()?;
+        let handle = handles.next_handle()?;
+        handles
+            .tuple_formats
+            .insert(handle, RefCounted { value, refs: 1 });
+        Ok(TupleFormat { handle })
     }
 
-    pub(crate) fn tuple_ptr(&self, tuple: BoxTuple) -> Result<u64, BoxError> {
-        self.state
-            .lock()
-            .map_err(|_| state_lock_poisoned())?
-            .handles
-            .tuple_ptr(tuple.handle)
+    pub(super) fn tuple_format_ptr(&mut self, tuple_format: TupleFormat) -> Result<u64, BoxError> {
+        self.handles_mut()?
+            .tuple_formats
+            .get(&tuple_format.handle)
+            .map(|entry| entry.value.ptr)
+            .ok_or_else(|| invalid_handle("tuple-format", tuple_format.handle))
     }
 
-    pub(crate) fn key_def_ptr(&self, key_def: KeyDef) -> Result<u64, BoxError> {
-        self.state
-            .lock()
-            .map_err(|_| state_lock_poisoned())?
-            .handles
-            .key_def_ptr(key_def.handle)
+    pub(super) fn retain_tuple_format_handle(
+        &mut self,
+        tuple_format: TupleFormat,
+    ) -> Result<(), BoxError> {
+        retain_ref_counted(
+            &mut self.handles_mut()?.tuple_formats,
+            "tuple-format",
+            tuple_format.handle,
+        )
     }
 
-    pub(crate) fn tuple_format_ptr(&self, format: TupleFormat) -> Result<u64, BoxError> {
-        self.state
-            .lock()
-            .map_err(|_| state_lock_poisoned())?
-            .handles
-            .tuple_format_ptr(format.handle)
-    }
-
-    pub(crate) fn retain_tuple_handle(&self, tuple: BoxTuple) -> Result<u64, BoxError> {
-        self.state
-            .lock()
-            .map_err(|_| state_lock_poisoned())?
-            .handles
-            .retain_tuple(tuple.handle)
-    }
-
-    pub(crate) fn release_tuple_handle(&self, tuple: BoxTuple) -> Result<u64, BoxError> {
-        self.state
-            .lock()
-            .map_err(|_| state_lock_poisoned())?
-            .handles
-            .release_tuple(tuple.handle)
-    }
-
-    pub(crate) fn retain_tuple_format_handle(
-        &self,
-        format: TupleFormat,
-    ) -> Result<(u64, bool), BoxError> {
-        self.state
-            .lock()
-            .map_err(|_| state_lock_poisoned())?
-            .handles
-            .retain_tuple_format(format.handle)
-    }
-
-    pub(crate) fn release_tuple_format_handle(
-        &self,
-        format: TupleFormat,
-    ) -> Result<(u64, bool), BoxError> {
-        self.state
-            .lock()
-            .map_err(|_| state_lock_poisoned())?
-            .handles
-            .release_tuple_format(format.handle)
-    }
-
-    pub(crate) fn release_key_def_handle(&self, key_def: KeyDef) -> Result<u64, BoxError> {
-        self.state
-            .lock()
-            .map_err(|_| state_lock_poisoned())?
-            .handles
-            .release_key_def(key_def.handle)
+    pub(super) fn release_tuple_format_handle(
+        &mut self,
+        tuple_format: TupleFormat,
+    ) -> Result<Option<NativeTupleFormat>, BoxError> {
+        release_ref_counted(
+            &mut self.handles_mut()?.tuple_formats,
+            "tuple-format",
+            tuple_format.handle,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{release_ref_counted, retain_ref_counted, RefCountedHandle};
+    use super::{release_ref_counted, retain_ref_counted, RefCounted};
     use std::collections::HashMap;
+    use std::rc::Rc;
 
     #[test]
     fn removes_ref_counted_handle_only_after_last_release() {
+        let value = Rc::new(0x70);
         let mut entries = HashMap::from([(
             7,
-            RefCountedHandle {
-                ptr: 0x70,
-                refs: 2,
-                native_owned: true,
+            RefCounted {
+                value: value.clone(),
+                refs: 1,
             },
         )]);
-
-        let first = release_ref_counted(&mut entries, "box-tuple", 7).unwrap();
-        assert_eq!(first.ptr, 0x70);
-        assert_eq!(first.refs, 1);
-        assert!(entries.contains_key(&7));
-
-        let second = release_ref_counted(&mut entries, "box-tuple", 7).unwrap();
-        assert_eq!(second.ptr, 0x70);
-        assert_eq!(second.refs, 0);
-        assert!(!entries.contains_key(&7));
+        retain_ref_counted(&mut entries, "box-tuple", 7).unwrap();
+        assert_eq!(Rc::strong_count(&value), 2);
+        assert_eq!(
+            release_ref_counted(&mut entries, "box-tuple", 7).unwrap(),
+            None
+        );
+        assert_eq!(entries[&7].refs, 1);
+        let last = release_ref_counted(&mut entries, "box-tuple", 7)
+            .unwrap()
+            .unwrap();
+        assert!(Rc::ptr_eq(&value, &last));
+        drop(last);
+        assert_eq!(Rc::strong_count(&value), 1);
         assert!(release_ref_counted(&mut entries, "box-tuple", 7).is_err());
         assert!(retain_ref_counted(&mut entries, "box-tuple", 7).is_err());
         assert!(entries.is_empty());
@@ -336,24 +260,25 @@ mod tests {
 
     #[test]
     fn tuple_format_references_preserve_native_ownership() {
-        for native_owned in [false, true] {
+        for owned in [false, true] {
             let mut entries = HashMap::from([(
                 1,
-                RefCountedHandle {
-                    ptr: 42,
+                RefCounted {
+                    value: (42, owned),
                     refs: 1,
-                    native_owned,
                 },
             )]);
-            let entry = retain_ref_counted(&mut entries, "tuple-format", 1).unwrap();
-            assert_eq!((entry.refs, entry.native_owned), (2, native_owned));
-            for remaining in [1, 0] {
-                let entry = release_ref_counted(&mut entries, "tuple-format", 1).unwrap();
-                assert_eq!(
-                    (entry.ptr, entry.refs, entry.native_owned),
-                    (42, remaining, native_owned)
-                );
-            }
+            retain_ref_counted(&mut entries, "tuple-format", 1).unwrap();
+            assert_eq!(entries[&1].refs, 2);
+            assert_eq!(
+                release_ref_counted(&mut entries, "tuple-format", 1).unwrap(),
+                None
+            );
+            assert_eq!(entries[&1].refs, 1);
+            assert_eq!(
+                release_ref_counted(&mut entries, "tuple-format", 1).unwrap(),
+                Some((42, owned))
+            );
             assert!(entries.is_empty());
         }
     }
@@ -362,10 +287,9 @@ mod tests {
     fn retain_overflow_leaves_the_count_unchanged() {
         let mut entries = HashMap::from([(
             1,
-            RefCountedHandle {
-                ptr: 42,
+            RefCounted {
+                value: 42,
                 refs: u64::MAX,
-                native_owned: true,
             },
         )]);
         assert!(retain_ref_counted(&mut entries, "box-tuple", 1).is_err());

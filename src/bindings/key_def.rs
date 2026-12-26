@@ -8,10 +8,31 @@ use crate::bindings::tarantool::tarantool::types::{
 };
 use crate::ffi;
 use crate::runtime::tarantool_wasm::SyncWasmStates;
+use crate::runtime::tx::run_on_tx_detached;
 
 use std::ffi::CString;
 use std::mem::ManuallyDrop;
 use std::str::FromStr;
+
+pub(super) struct NativeKeyDef {
+    pub(super) ptr: u64,
+}
+
+impl Drop for NativeKeyDef {
+    fn drop(&mut self) {
+        let ptr = self.ptr;
+        run_on_tx_detached(move || unsafe { ffi::tuple::box_key_def_delete(ptr as *mut _) });
+    }
+}
+
+impl NativeKeyDef {
+    fn new(ptr: *mut ffi::types::BoxKeyDefT) -> Result<Self, BoxError> {
+        if ptr.is_null() {
+            return Err(handle_tarantool_error());
+        }
+        Ok(Self { ptr: ptr as u64 })
+    }
+}
 
 fn encode_key_part_flags(flags: &KeyPartFlags) -> u32 {
     let mut result = 0;
@@ -38,7 +59,7 @@ fn decode_key_part_flags(bits: u32) -> KeyPartFlags {
 
 impl key_def::Host for SyncWasmStates {
     async fn new(&mut self, parts: Vec<KeyPart>) -> Result<KeyDef, BoxError> {
-        let ptr = self
+        let key_def = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
@@ -96,65 +117,46 @@ impl key_def::Host for SyncWasmStates {
                     ffi::tuple::box_key_def_new_v2(key_parts.as_mut_ptr(), part_count as u32)
                 };
 
-                if ptr.is_null() {
-                    Err(handle_tarantool_error())
-                } else {
-                    Ok(ptr as u64)
-                }
+                NativeKeyDef::new(ptr)
             })
             .await?;
-        self.register_key_def(ptr)
+        self.register_key_def(key_def)
     }
 
     async fn release(&mut self, key_def: KeyDef) -> wasmtime::Result<()> {
-        let ptr = self
+        let key_def = self
             .release_key_def_handle(key_def)
             .map_err(|err| wasmtime::Error::msg(err.message))?;
-        self.executor()
-            .execute(move || {
-                debug_assert_tx_thread();
-                unsafe {
-                    ffi::tuple::box_key_def_delete(ptr as *mut ffi::types::BoxKeyDefT);
-                }
-            })
-            .await;
+        self.executor().execute(move || drop(key_def)).await;
         Ok(())
     }
 
     async fn merge(&mut self, left: KeyDef, right: KeyDef) -> Result<KeyDef, BoxError> {
         let left = self.key_def_ptr(left)?;
         let right = self.key_def_ptr(right)?;
-        let ptr = self
+        let merged = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
                 let ptr =
                     unsafe { ffi::tuple::box_key_def_merge(left as *const _, right as *const _) };
-                if ptr.is_null() {
-                    Err(handle_tarantool_error())
-                } else {
-                    Ok(ptr as u64)
-                }
+                NativeKeyDef::new(ptr)
             })
             .await?;
-        self.register_key_def(ptr)
+        self.register_key_def(merged)
     }
 
     async fn duplicate(&mut self, key_def: KeyDef) -> Result<KeyDef, BoxError> {
-        let key_def = self.key_def_ptr(key_def)?;
-        let ptr = self
+        let ptr = self.key_def_ptr(key_def)?;
+        let duplicate = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let new_ptr = unsafe { ffi::tuple::box_key_def_dup(key_def as *const _) };
-                if new_ptr.is_null() {
-                    Err(handle_tarantool_error())
-                } else {
-                    Ok(new_ptr as u64)
-                }
+                let new_ptr = unsafe { ffi::tuple::box_key_def_dup(ptr as *const _) };
+                NativeKeyDef::new(new_ptr)
             })
             .await?;
-        self.register_key_def(ptr)
+        self.register_key_def(duplicate)
     }
 
     async fn dump_parts(&mut self, key_def: KeyDef) -> Result<Vec<KeyPart>, BoxError> {

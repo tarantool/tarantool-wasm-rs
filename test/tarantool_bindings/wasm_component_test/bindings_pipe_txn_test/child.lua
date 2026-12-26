@@ -222,14 +222,14 @@ elseif scenario == 'cancel_streams' then
     local release = fiber.channel(1)
     local trigger = function()
         assert(entered:put(true, 5))
-        assert(release:get(5), 'host call release timed out')
+        assert(release:get()) -- Keep the host call blocked until join returns.
     end
     space:on_replace(trigger)
     a:write('INSERT 30\n', {timeout_ms = 5000})
     assert(entered:get(5), 'guest did not enter the host call')
     assert(a:cancel())
-    assert(release:put(true, 5))
     ok, err = pcall(function() a:join({timeout_ms = 5000}) end)
+    assert(release:put(true, 5))
     assert(not ok and tostring(err):match('canceled'), tostring(err))
     assert(a:close({timeout_ms = 1000}))
     space:on_replace(nil, trigger)

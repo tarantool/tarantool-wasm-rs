@@ -53,6 +53,14 @@ g.test_create_tuple_and_refcount = function(cg)
     t.assert_equals(dec(res[1][2]), {1, "abc", {x = 42}})
     t.assert_equals(res[2], nil)
     t.assert_equals(res[3], nil)
+
+    res = wasm.session_call(cg.s, "t-to-bytes", tup)
+    t.assert(res[1])
+    t.assert_equals(res[2], data)
+    wasm.session_call(cg.s, "t-release", tup)
+    res = wasm.session_call(cg.s, "t-to-bytes", tup)
+    t.assert_not(res[1])
+    t.assert_str_contains(res[2].message, "stale box-tuple")
 end
 
 g.test_native_extensions = function(cg)

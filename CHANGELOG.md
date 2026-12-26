@@ -70,6 +70,9 @@ Index iterators now report read errors instead of silently ending a scan.
 
 Guests now receive the original Tarantool error type in `error-type`.
 
+Cancelling a database call no longer leaks or prematurely releases
+tuples, tuple formats or key definitions.
+
 ### Performance
 
 Wasmtime engines initialize on demand. Stateless workers start in

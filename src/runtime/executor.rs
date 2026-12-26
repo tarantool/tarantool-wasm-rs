@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::bindings::handles::NativeHandles;
 use crate::runtime::{
     metrics,
     tarantool_wasm::{install_call_chain, CallChain},
@@ -16,6 +17,7 @@ use tokio::sync::oneshot;
 pub(crate) struct ChainedExecutor {
     pub(crate) inner: Executor,
     pub(crate) call_chain: CallChain,
+    pub(crate) handles: Arc<NativeHandles>,
 }
 
 impl ChainedExecutor {
@@ -24,7 +26,11 @@ impl ChainedExecutor {
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        let Self { inner, call_chain } = self;
+        let Self {
+            inner,
+            call_chain,
+            handles,
+        } = self;
         let (tx, rx) = oneshot::channel();
         let job = move || {
             // A synchronous trigger runs on this fiber while the guest waits.
@@ -32,6 +38,9 @@ impl ChainedExecutor {
                 let _guard = install_call_chain(call_chain);
                 task()
             };
+            // Cancellation may already have destroyed the store. Keep all borrowed
+            // native pointers alive through the call, then allow table mutation again.
+            drop(handles);
             let _ = tx.send(result);
         };
         match &inner {

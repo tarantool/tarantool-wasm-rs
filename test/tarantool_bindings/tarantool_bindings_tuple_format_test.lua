@@ -61,14 +61,15 @@ g.test_tuple_format_lifecycle = function(cg)
     t.assert_type(tf, "table")
     t.assert_type(tf.handle, "number")
 
-    -- Increase refcount
     wasm.session_call(cg.s, "t-ref", tf)
-
-    -- Decrease refcount
+    wasm.session_call(cg.s, "t-unref", tf)
     wasm.session_call(cg.s, "t-unref", tf)
 
     -- Get default tuple_format
     local default_tf = wasm.session_call(cg.s, "t-default")
     t.assert_type(default_tf, "table")
     t.assert_type(default_tf.handle, "number")
+    wasm.session_call(cg.s, "t-ref", default_tf)
+    wasm.session_call(cg.s, "t-unref", default_tf)
+    wasm.session_call(cg.s, "t-unref", default_tf)
 end
