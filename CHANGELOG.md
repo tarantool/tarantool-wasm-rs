@@ -4,6 +4,10 @@
 
 ### Compatibility
 
+`wasm.load` yields even on cache hits. Load components before starting a
+transaction that cannot survive a yield. On macOS, `wasm.load` now
+rejects component file paths ending in `/` or `/.`.
+
 Calls reject integers outside the declared WIT range. Session calls now
 reject unexpected payloads for unit variants. Pass `{none = true}` for a
 case named `none`. Lua receives integers of magnitude `2^53` or greater
@@ -46,6 +50,7 @@ finish.
 
 Writes to guest stdin now report a closed pipe after the guest exits.
 `read_any` can drain one stream while another fiber reads the other.
+Named pipes no longer block unrelated component loads.
 
 `wasm.call` and `wasm.bind` resolve nested exports such as
 `outer/inner::get`.

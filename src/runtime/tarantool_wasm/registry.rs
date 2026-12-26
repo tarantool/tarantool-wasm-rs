@@ -1,8 +1,10 @@
 mod cache;
+mod loader;
 
 use super::pipe::PipeRegistryEntry;
 use super::*;
-use cache::{ComponentCache, ComponentKey};
+use cache::ComponentKey;
+use loader::ComponentLoader;
 use std::cell::RefCell;
 
 #[derive(Clone)]
@@ -32,10 +34,16 @@ pub(super) struct ModuleExecution {
 }
 
 impl ModuleExecution {
-    fn load(path: &Path, config: WasmConfig) -> Result<Self> {
-        let fuel = config.max_instructions.is_some();
+    async fn load(path: PathBuf, config: WasmConfig) -> Result<Self> {
+        let key = ComponentKey {
+            path,
+            use_fuel: config.max_instructions.is_some(),
+            precompiled: config.precompiled,
+        };
+        let instance_pre = ComponentLoader::load(key, config.interpreter).await?;
+        lifecycle::ensure_running()?;
         Ok(Self {
-            instance_pre: load_component(path, fuel, config.precompiled)?,
+            instance_pre,
             fuel: config.max_instructions,
             config: Arc::new(config),
             export_cache: Arc::new(ExportCache::default()),
@@ -63,11 +71,9 @@ impl ModuleExecution {
 
 pub(super) struct RuntimeState {
     pub(super) tx_thread_id: ThreadId,
-    pub engine: Engine,
-    pub linker: Arc<Linker<SyncWasmStates>>,
-    pub fuel_engine: Engine,
-    pub fuel_linker: Arc<Linker<SyncWasmStates>>,
-    pub components: RwLock<ComponentCache<InstancePre<SyncWasmStates>>>,
+    linker: Linker<SyncWasmStates>,
+    fuel_linker: Linker<SyncWasmStates>,
+    pub(super) loader: Mutex<Option<ComponentLoader>>,
     pub modules: RwLock<HashMap<String, LoadedModule>>,
     pub shared_interpreters: RwLock<HashMap<String, Arc<SharedInterpreterEntry>>>,
     pub sessions: RwLock<HashMap<String, Arc<WasmSession>>>,
@@ -97,15 +103,11 @@ impl RuntimeState {
         let linker = build_runtime_linker(&engine);
         let fuel_linker = build_runtime_linker(&fuel_engine);
 
-        let components = RwLock::new(ComponentCache::new());
         let modules = RwLock::new(HashMap::new());
         let shared_interpreters = RwLock::new(HashMap::new());
         let sessions = RwLock::new(HashMap::new());
         let runs = RwLock::new(HashMap::new());
         let pipes = RwLock::new(HashMap::new());
-        let linker_ref = Arc::new(linker);
-        let fuel_linker_ref = Arc::new(fuel_linker);
-
         let _ = on_shutdown(|| {
             if let Err(err) = shutdown_runtime() {
                 eprintln!("failed to stop WASM runtime cleanly: {err}");
@@ -114,11 +116,9 @@ impl RuntimeState {
 
         RuntimeState {
             tx_thread_id: thread::current().id(),
-            engine,
-            linker: linker_ref,
-            fuel_engine,
-            fuel_linker: fuel_linker_ref,
-            components,
+            linker,
+            fuel_linker,
+            loader: Mutex::new(None),
             modules,
             shared_interpreters,
             sessions,
@@ -130,81 +130,19 @@ impl RuntimeState {
             next_run_uid: AtomicU64::new(0),
         }
     }
-}
 
-fn load_component(
-    path: &Path,
-    use_fuel: bool,
-    precompiled: bool,
-) -> Result<InstancePre<SyncWasmStates>> {
-    let source = fs::read(path)
-        .map_err(|err| anyhow!("failed to read component `{}`: {err}", path.display()))?;
-    let cache_key = ComponentKey {
-        path: path.to_path_buf(),
-        use_fuel,
-        precompiled,
-    };
-
-    if let Some(cached) = runtime_state
-        .components
-        .read()
-        .unwrap()
-        .get(&cache_key, &source)
-    {
-        metrics::observe_component_cache_hit();
-        return Ok(cached.clone());
-    }
-    metrics::observe_component_cache_miss();
-
-    let engine = if use_fuel {
-        &runtime_state.fuel_engine
-    } else {
-        &runtime_state.engine
-    };
-    let linker = if use_fuel {
-        runtime_state.fuel_linker.as_ref()
-    } else {
-        runtime_state.linker.as_ref()
-    };
-    let compilation_started = std::time::Instant::now();
-    let component = if precompiled {
-        match Engine::detect_precompiled(&source) {
-            Some(Precompiled::Component) => {}
-            Some(Precompiled::Module) => {
-                return Err(anyhow!(
-                    "precompiled artifact `{}` is a core module, not a component",
-                    path.display()
-                ));
-            }
-            None => {
-                return Err(anyhow!(
-                    "`{}` is not a precompiled component; remove `precompiled = true` or create it with `wasm.precompile`",
-                    path.display()
-                ));
-            }
+    fn linker(&self, use_fuel: bool) -> &Linker<SyncWasmStates> {
+        if use_fuel {
+            &self.fuel_linker
+        } else {
+            &self.linker
         }
-        // Deserializing native code is unsafe for untrusted input. Lua callers
-        // must opt in explicitly with `precompiled = true`.
-        unsafe { Component::deserialize(engine, &source) }?
-    } else {
-        if Engine::detect_precompiled(&source).is_some() {
-            return Err(anyhow!(
-                "precompiled component `{}` requires `precompiled = true`",
-                path.display()
-            ));
-        }
-        Component::from_binary(engine, &source)?
-    };
-    let prepared = linker.instantiate_pre(&component)?;
-    metrics::observe_compilation(compilation_started.elapsed());
-
-    let mut components = runtime_state.components.write().unwrap();
-    if let Some(cached) = components.get(&cache_key, &source) {
-        return Ok(cached.clone());
     }
-    components.insert(cache_key, source, prepared.clone());
 
-    Ok(prepared)
+    pub(super) fn increment_epochs(&self) {
+        self.linker.engine().increment_epoch();
+        self.fuel_linker.engine().increment_epoch();
+    }
 }
 
 /// Precompile a component with the exact runtime engine configuration.
@@ -219,11 +157,9 @@ pub fn tt_wasm_precompile_component(
     if Engine::detect_precompiled(&source).is_some() {
         return Err(anyhow!("component `{input}` is already precompiled"));
     }
-    let engine = if config.max_instructions.is_some() {
-        &runtime_state.fuel_engine
-    } else {
-        &runtime_state.engine
-    };
+    let engine = runtime_state
+        .linker(config.max_instructions.is_some())
+        .engine();
     let compilation_started = std::time::Instant::now();
     let artifact = engine
         .precompile_component(&source)
@@ -257,7 +193,7 @@ pub fn tt_wasm_stats() -> RuntimeStats {
 // A concurrent load must wait for publication of the same interpreter.
 // The guard also removes the reservation if the loading fiber is cancelled.
 thread_local! {
-    static STARTING: RefCell<HashMap<String, ThreadId>> = RefCell::default();
+    static STARTING: RefCell<HashMap<String, Option<ThreadId>>> = RefCell::default();
 }
 
 struct InterpreterStartup(String);
@@ -272,17 +208,26 @@ impl Drop for InterpreterStartup {
 /// returning a unique module identifier.
 pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<String> {
     lifecycle::ensure_running()?;
-    let canonical_path = PathBuf::from(&path)
-        .canonicalize()
-        .map_err(|err| anyhow!("failed to canonicalize `{path}`: {err}"))?;
-
+    // Pin the working directory before yielding. Keep trailing "/." and other
+    // path components intact for the loader to validate against the filesystem.
+    let input = Path::new(&path);
+    let input = if input.is_relative() && !path.is_empty() {
+        std::env::current_dir()?.join(input)
+    } else {
+        input.to_owned()
+    };
     let uid = runtime_state.next_uid.fetch_add(1, Ordering::Relaxed);
     let loaded = if config.interpreter {
+        // Shared interpreters use the resolved path as their identity, even on a cache hit.
+        let canonical_path = ComponentLoader::resolve(input).await?;
+        lifecycle::ensure_running()?;
         let path_key = canonical_path.to_string_lossy().to_string();
 
         debug_assert_tx_thread();
         while let Some(worker) = STARTING.with_borrow(|starting| starting.get(&path_key).copied()) {
-            ensure_target_not_active(worker, "interpreter startup")?;
+            if let Some(worker) = worker {
+                ensure_target_not_active(worker, "interpreter startup")?;
+            }
             tokio::task::yield_now().await;
             lifecycle::ensure_running()?;
         }
@@ -302,7 +247,11 @@ pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Str
                 existing.refcount.fetch_add(1, Ordering::Relaxed);
                 existing
             } else {
-                let execution = ModuleExecution::load(&canonical_path, config)?;
+                // Reserve the path before the loader yields. Only the interpreter
+                // worker can call back into TX during startup.
+                STARTING.with_borrow_mut(|starting| starting.insert(path_key.clone(), None));
+                let _startup = InterpreterStartup(path_key.clone());
+                let execution = ModuleExecution::load(canonical_path, config).await?;
                 let (cmd_tx, cmd_rx) = std_mpsc::channel();
                 let (startup, ready) = WorkerStartup::channel(execution.instance_pre.engine());
 
@@ -325,9 +274,8 @@ pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Str
                 })?;
 
                 STARTING.with_borrow_mut(|starting| {
-                    starting.insert(path_key.clone(), worker.thread().id())
+                    *starting.get_mut(&path_key).unwrap() = Some(worker.thread().id());
                 });
-                let _startup = InterpreterStartup(path_key.clone());
                 if let Err(err) = ready.await {
                     let _ = join_worker(worker).await;
                     return Err(err);
@@ -358,7 +306,7 @@ pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Str
 
         LoadedModule::Interpreter(entry)
     } else {
-        LoadedModule::Regular(ModuleExecution::load(&canonical_path, config)?)
+        LoadedModule::Regular(ModuleExecution::load(input, config).await?)
     };
 
     lifecycle::ensure_running()?;

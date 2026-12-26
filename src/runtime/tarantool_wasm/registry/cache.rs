@@ -1,3 +1,5 @@
+use std::io::{self, BufRead, BufReader, Read};
+
 use super::{HashMap, PathBuf, VecDeque};
 
 const CAPACITY: usize = 32;
@@ -14,7 +16,13 @@ struct Entry<T> {
     prepared: T,
 }
 
-pub(in crate::runtime::tarantool_wasm) struct ComponentCache<T> {
+#[derive(Debug, PartialEq)]
+pub(super) enum Lookup<'a, T> {
+    Hit(&'a T),
+    Miss(Vec<u8>),
+}
+
+pub(super) struct ComponentCache<T> {
     entries: HashMap<ComponentKey, Entry<T>>,
     insertion_order: VecDeque<ComponentKey>,
 }
@@ -30,6 +38,46 @@ impl<T> ComponentCache<T> {
     pub(super) fn get(&self, key: &ComponentKey, source: &[u8]) -> Option<&T> {
         let entry = self.entries.get(key)?;
         (entry.source == source).then_some(&entry.prepared)
+    }
+
+    pub(super) fn lookup(
+        &self,
+        key: &ComponentKey,
+        mut file: impl Read,
+    ) -> io::Result<Lookup<'_, T>> {
+        let Some(entry) = self.entries.get(key) else {
+            let mut source = Vec::new();
+            file.read_to_end(&mut source)?;
+            return Ok(Lookup::Miss(source));
+        };
+
+        // Compare in chunks so a hit never allocates a second copy of the component.
+        // On a mismatch retain the verified prefix and read the rest from the same
+        // descriptor, including the unconsumed chunk.
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut matched = 0;
+        loop {
+            let chunk = match reader.fill_buf() {
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            if chunk.is_empty() {
+                return Ok(if matched == entry.source.len() {
+                    Lookup::Hit(&entry.prepared)
+                } else {
+                    Lookup::Miss(entry.source[..matched].to_vec())
+                });
+            }
+            if !entry.source[matched..].starts_with(chunk) {
+                let mut source = Vec::with_capacity(matched + chunk.len());
+                source.extend_from_slice(&entry.source[..matched]);
+                reader.read_to_end(&mut source)?;
+                return Ok(Lookup::Miss(source));
+            }
+            let len = chunk.len();
+            reader.consume(len);
+            matched += len;
+        }
     }
 
     pub(super) fn insert(&mut self, key: ComponentKey, source: Vec<u8>, prepared: T) {
@@ -49,16 +97,29 @@ impl<T> ComponentCache<T> {
         self.insertion_order.push_back(key.clone());
         self.entries.insert(key, entry);
     }
-
-    pub(in crate::runtime::tarantool_wasm) fn clear(&mut self) {
-        self.entries.clear();
-        self.insertion_order.clear();
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_files_keep_the_verified_prefix_and_the_entire_suffix() {
+        let mut cache = ComponentCache::new();
+        let source = vec![42; 150_000];
+        cache.insert(key(1), source.clone(), 7);
+        assert_eq!(cache.lookup(&key(1), &source[..]).unwrap(), Lookup::Hit(&7));
+        for len in [0, 65_536, 140_000, source.len(), 180_000] {
+            let mut changed = vec![42; len];
+            if len == source.len() {
+                changed[90_000] = 13;
+            }
+            assert_eq!(
+                cache.lookup(&key(1), &changed[..]).unwrap(),
+                Lookup::Miss(changed)
+            );
+        }
+    }
 
     fn key(id: usize) -> ComponentKey {
         ComponentKey {
@@ -124,17 +185,5 @@ mod tests {
         cache.insert(key(CAPACITY), Vec::new(), CAPACITY);
         assert!(cache.get(&key(0), b"new").is_none());
         assert_eq!(cache.get(&key(1), b"wasm"), Some(&1));
-    }
-
-    #[test]
-    fn clear_resets_the_fifo_before_refill() {
-        let mut cache = ComponentCache::new();
-        cache.insert(key(CAPACITY + 1), Vec::new(), 99);
-        cache.clear();
-        assert!(cache.get(&key(CAPACITY + 1), &[]).is_none());
-        fill(&mut cache);
-        cache.insert(key(CAPACITY), Vec::new(), CAPACITY);
-        assert_eq!(cache.entries.len(), CAPACITY);
-        assert!(cache.get(&key(0), b"wasm").is_none());
     }
 }

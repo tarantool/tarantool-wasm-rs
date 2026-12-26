@@ -19,12 +19,16 @@ fn check_wait(cancelled: &dyn Fn() -> bool) -> Result<()> {
     Ok(())
 }
 
-fn read_input(path: &str, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+pub(in crate::runtime::tarantool_wasm) fn open_input(path: &Path) -> std::io::Result<File> {
     // A blocking open waits for a writer before we can check cancellation.
-    let mut file = OpenOptions::new()
+    OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
+        .open(path)
+}
+
+fn read_input(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+    let mut file = open_input(path)?;
     if file.metadata()?.is_file() {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
@@ -33,7 +37,10 @@ fn read_input(path: &str, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
     read_stream(file, cancelled)
 }
 
-fn read_stream(mut file: File, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+pub(in crate::runtime::tarantool_wasm) fn read_stream(
+    mut file: File,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut buf = [0; 8192];
     // Darwin poll reports buffered FIFO data but can miss the last writer
@@ -69,6 +76,8 @@ fn read_stream(mut file: File, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> 
             Err(err) => return Err(err.into()),
             Ok(_) => {}
         }
+        // Cancellation during poll must leave a new writer's data for the next reader.
+        check_wait(cancelled)?;
         match file.read(&mut buf) {
             Ok(0) => return Ok(bytes),
             Ok(n) => bytes.extend_from_slice(&buf[..n]),
@@ -119,7 +128,7 @@ pub(super) fn install(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<()> {
     if let Some(path) = &config.stdin {
-        let bytes = read_input(path, cancelled)
+        let bytes = read_input(Path::new(path), cancelled)
             .with_context(|| format!("failed to read stdin from `{path}`"))?;
         builder.stdin(MemoryInputPipe::new(bytes));
     } else if config.inherit_stdin {
@@ -171,6 +180,20 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_reader_leaves_ready_bytes_for_the_next_reader() -> Result<()> {
+        let (reader, writer) = nix::unistd::pipe()?;
+        let mut reader = File::from(reader);
+        File::from(writer).write_all(b"next")?;
+        let first = std::cell::Cell::new(true);
+        let err = read_stream(reader.try_clone()?, &|| !first.replace(false)).unwrap_err();
+        assert!(err.to_string().contains("cancelled"));
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        assert_eq!(bytes, b"next");
+        Ok(())
+    }
+
+    #[test]
     fn named_fifo_observes_writer_close_even_without_data() -> Result<()> {
         let dir = nix::unistd::mkdtemp(&std::env::temp_dir().join("wasm-fifo-XXXXXX"))?;
         let path = dir.join("input");
@@ -213,7 +236,7 @@ mod tests {
         let (tx, rx) = std_mpsc::channel();
         let worker = thread::spawn(move || {
             let first = std::cell::Cell::new(true);
-            let result = read_input(path.to_str().unwrap(), &|| !first.replace(false));
+            let result = read_input(&path, &|| !first.replace(false));
             let _ = tx.send(result);
         });
         // Keep the terminal open while waiting. A blocking read or poll

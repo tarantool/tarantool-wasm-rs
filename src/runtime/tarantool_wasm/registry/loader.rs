@@ -1,0 +1,226 @@
+use super::cache::{ComponentCache, Lookup};
+use super::*;
+use store::stdio;
+
+type Prepared = InstancePre<SyncWasmStates>;
+
+struct LoadRequest {
+    key: ComponentKey,
+    result: WorkerResultSender<Prepared>,
+}
+
+enum Request {
+    Resolve(PathBuf, WorkerResultSender<PathBuf>),
+    Load(LoadRequest, Input),
+}
+
+enum Input {
+    Path,
+    Resolved,
+    Stream(Vec<u8>),
+}
+
+fn resolve(path: &Path) -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        // Darwin realpath strips trailing directory markers even on regular files.
+        let raw = path.as_os_str().as_encoded_bytes();
+        if raw.ends_with(b"/.") || raw.ends_with(b"/") {
+            return Err(anyhow!(
+                "failed to canonicalize `{}`: expected a component file",
+                path.display()
+            ));
+        }
+    }
+    path.canonicalize()
+        .map_err(|err| anyhow!("failed to canonicalize `{}`: {err}", path.display()))
+}
+
+pub(in crate::runtime::tarantool_wasm) struct ComponentLoader {
+    sender: std_mpsc::Sender<Request>,
+    worker: JoinHandle<Result<()>>,
+}
+
+impl ComponentLoader {
+    fn submit(request: Request) -> Result<()> {
+        let mut slot = runtime_state.loader.lock().unwrap();
+        let loader = match slot.as_ref() {
+            Some(loader) => loader,
+            None => slot.insert(Self::start()?),
+        };
+        loader
+            .sender
+            .send(request)
+            .map_err(|_| anyhow!("component loader stopped unexpectedly"))
+    }
+
+    pub(super) async fn resolve(path: PathBuf) -> Result<PathBuf> {
+        let (result, ready) = worker_result_channel();
+        Self::submit(Request::Resolve(path, result))?;
+        ready.wait_for_startup().await
+    }
+
+    pub(super) async fn load(key: ComponentKey, resolved: bool) -> Result<Prepared> {
+        let (result, ready) = worker_result_channel();
+        let input = if resolved {
+            Input::Resolved
+        } else {
+            Input::Path
+        };
+        Self::submit(Request::Load(LoadRequest { key, result }, input))?;
+        ready.wait_for_startup().await
+    }
+
+    fn start() -> Result<Self> {
+        let (sender, requests) = std_mpsc::channel::<Request>();
+        // Serialize cache updates without holding a registry lock across I/O.
+        let worker = spawn_tt_thread("wasm-loader".into(), move || {
+            let mut cache = ComponentCache::new();
+            for request in requests {
+                if lifecycle::ensure_running().is_err() {
+                    break;
+                }
+                match request {
+                    Request::Resolve(path, result) if !result.is_closed() => {
+                        let _ = result.send(resolve(&path));
+                    }
+                    Request::Load(request, input) if !request.result.is_closed() => {
+                        request.process(&mut cache, input);
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        })?;
+        Ok(Self { sender, worker })
+    }
+
+    pub(in crate::runtime::tarantool_wasm) fn stop(self) -> JoinHandle<Result<()>> {
+        drop(self.sender);
+        self.worker
+    }
+}
+
+impl LoadRequest {
+    fn process(mut self, cache: &mut ComponentCache<Prepared>, input: Input) {
+        let lookup = if let Input::Stream(source) = input {
+            Ok(match cache.get(&self.key, &source) {
+                Some(cached) => Lookup::Hit(cached),
+                None => Lookup::Miss(source),
+            })
+        } else {
+            if matches!(input, Input::Path) {
+                self.key.path = match resolve(&self.key.path) {
+                    Ok(path) => path,
+                    Err(err) => {
+                        let _ = self.result.send(Err(err));
+                        return;
+                    }
+                };
+            }
+            let input = stdio::open_input(&self.key.path)
+                .and_then(|file| Ok((file.metadata()?.is_file(), file)));
+            match input {
+                Ok((true, file)) => cache.lookup(&self.key, file),
+                Ok((false, file)) => return self.read_stream(file),
+                Err(err) => Err(err),
+            }
+        };
+        let prepared = match lookup {
+            Ok(Lookup::Hit(cached)) => {
+                metrics::observe_component_cache_hit();
+                Ok(cached.clone())
+            }
+            Ok(Lookup::Miss(source)) => {
+                if self.result.is_closed() || lifecycle::ensure_running().is_err() {
+                    return;
+                }
+                metrics::observe_component_cache_miss();
+                compile(cache, self.key, source)
+            }
+            Err(err) => Err(anyhow!(
+                "failed to read component `{}`: {err}",
+                self.key.path.display()
+            )),
+        };
+        let _ = self.result.send(prepared);
+    }
+
+    // A FIFO may depend on another load before its writer can produce data.
+    // Return to the serial loader only once the stream is complete.
+    fn read_stream(self, file: fs::File) {
+        // Retain the reply channel until spawn succeeds so the caller gets the OS error.
+        let (tx, rx) = std_mpsc::channel::<Self>();
+        let worker = spawn_tt_thread("wasm-component-stream".into(), move || {
+            let Ok(request) = rx.recv() else { return };
+            match stdio::read_stream(file, &|| request.result.is_closed()) {
+                Ok(source) => {
+                    if let Some(loader) = runtime_state.loader.lock().unwrap().as_ref() {
+                        let _ = loader
+                            .sender
+                            .send(Request::Load(request, Input::Stream(source)));
+                    }
+                }
+                Err(err) => {
+                    let _ = request.result.send(Err(anyhow!(
+                        "failed to read component `{}`: {err}",
+                        request.key.path.display()
+                    )));
+                }
+            }
+        });
+        match worker {
+            Ok(_) => {
+                let _ = tx.send(self);
+            }
+            Err(err) => {
+                let _ = self.result.send(Err(err));
+            }
+        }
+    }
+}
+
+fn compile(
+    components: &mut ComponentCache<Prepared>,
+    cache_key: ComponentKey,
+    source: Vec<u8>,
+) -> Result<Prepared> {
+    let path = &cache_key.path;
+    let linker = runtime_state.linker(cache_key.use_fuel);
+    let engine = linker.engine();
+    let compilation_started = std::time::Instant::now();
+    let component = if cache_key.precompiled {
+        match Engine::detect_precompiled(&source) {
+            Some(Precompiled::Component) => {}
+            Some(Precompiled::Module) => {
+                return Err(anyhow!(
+                    "precompiled artifact `{}` is a core module, not a component",
+                    path.display()
+                ));
+            }
+            None => {
+                return Err(anyhow!(
+                    "`{}` is not a precompiled component; remove `precompiled = true` or create it with `wasm.precompile`",
+                    path.display()
+                ));
+            }
+        }
+        // Deserializing native code is unsafe for untrusted input. Lua callers
+        // must opt in explicitly with `precompiled = true`.
+        unsafe { Component::deserialize(engine, &source) }?
+    } else {
+        if Engine::detect_precompiled(&source).is_some() {
+            return Err(anyhow!(
+                "precompiled component `{}` requires `precompiled = true`",
+                path.display()
+            ));
+        }
+        Component::from_binary(engine, &source)?
+    };
+    let prepared = linker.instantiate_pre(&component)?;
+    metrics::observe_compilation(compilation_started.elapsed());
+
+    components.insert(cache_key, source, prepared.clone());
+
+    Ok(prepared)
+}

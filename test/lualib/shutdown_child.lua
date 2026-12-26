@@ -110,6 +110,16 @@ end
 while started_calls ~= #_G.shutdown_calls do fiber.yield() end
 report_setup('stateless calls running and queued')
 
+-- Keep the writer open and silent until shutdown interrupts the reader.
+local ffi = require('ffi')
+ffi.cdef('int mkfifo(const char *pathname, unsigned int mode);')
+local fifo = fio.pathjoin(workdir, 'component')
+assert(ffi.C.mkfifo(fifo, 384) == 0)
+_G.shutdown_load = fiber.create(function() pcall(wasm.load, fifo) end)
+_G.shutdown_writer = assert(fio.open(fifo, {'O_WRONLY'}))
+assert(fio.unlink(fifo))
+report_setup('component stream waiting for data')
+
 io.stdout:write('ready\n')
 io.stdout:flush()
 assert(io.stdin:read('*l') == 'shutdown')
