@@ -49,6 +49,31 @@ g.test_cached_alias_follows_retargeted_symlink = function()
     fio.rmtree(dir)
 end
 
+g.test_cached_path_rechecks_bytes_and_replaced_symlinks = function()
+    local source = fio.pathjoin(utils.get_test_dir(), 'lualib', 'wasm_component_test',
+        'export_test', 'c', 'adder.component.wasm')
+    local dir = fio.tempdir()
+    local path, target = fio.pathjoin(dir, 'component'), fio.pathjoin(dir, 'target')
+    t.assert(fio.copyfile(source, path))
+    t.assert(fio.copyfile(source, target))
+    t.assert(wasm.drop(wasm.load(path)))
+
+    -- A warm path can become an alias for another component with identical bytes.
+    t.assert(fio.unlink(path))
+    t.assert(fio.symlink(target, path))
+    local misses = wasm.stats().cache.components.misses
+    t.assert(wasm.drop(wasm.load(path)))
+    t.assert_equals(wasm.stats().cache.components.misses, misses + 1)
+
+    -- Corrupt the magic without changing the file length or inode.
+    local file = assert(fio.open(target, {'O_WRONLY'}))
+    t.assert(file:write('bad!'))
+    file:close()
+    t.assert_error(wasm.load, path)
+    t.assert_error(wasm.load, target)
+    fio.rmtree(dir)
+end
+
 g.test_precompiled_component = function()
     local path = fio.pathjoin(utils.get_test_dir(), "lualib", "wasm_component_test", "component_exports_test", "adder.wasm")
     local tmpdir = fio.tempdir()

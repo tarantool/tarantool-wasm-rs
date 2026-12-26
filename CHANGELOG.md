@@ -61,8 +61,9 @@ such as `wasimath`.
 Wasmtime engines initialize on demand. Stateless workers start in
 parallel.
 
-Repeated loads reuse the cache comparison buffer. `wasm.bind` skips
-formatting export signatures.
+Repeated loads reuse the cache comparison buffer. On Linux, the loader
+avoids a redundant open for symlinks. `wasm.bind` skips formatting
+export signatures.
 
 `wasm.drop` uses less memory when closing sessions. Uncontended pipe
 operations avoid allocating fiber channels.

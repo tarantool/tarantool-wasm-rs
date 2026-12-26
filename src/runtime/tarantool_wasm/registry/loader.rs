@@ -135,12 +135,15 @@ fn next_request(requests: &std_mpsc::Receiver<Request>) -> Option<Request> {
 }
 
 #[cfg(target_os = "linux")]
-fn open_direct(path: &Path) -> Option<fs::File> {
+fn open_direct(key: &ComponentKey, cache: &ComponentCache<Prepared>) -> Option<fs::File> {
     use nix::fcntl::{openat2, OFlag, OpenHow, ResolveFlag, AT_FDCWD};
-    // The absolute path is a valid cache key if no component redirects it.
-    if path
-        .components()
-        .any(|c| c == std::path::Component::ParentDir)
+    // Cache keys are canonical. Skip the extra openat2 attempt for aliases,
+    // but let the kernel recheck known paths in case a symlink replaced one.
+    let path = &key.path;
+    if !cache.contains_key(key)
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
     {
         return None;
     }
@@ -150,12 +153,17 @@ fn open_direct(path: &Path) -> Option<fs::File> {
     openat2(AT_FDCWD, path, how).ok().map(Into::into)
 }
 
-fn open_component(path: &mut PathBuf, resolved: bool) -> Result<fs::File> {
+fn open_component(
+    key: &mut ComponentKey,
+    resolved: bool,
+    _cache: &ComponentCache<Prepared>,
+) -> Result<fs::File> {
     if !resolved {
         #[cfg(target_os = "linux")]
-        if let Some(file) = open_direct(path) {
+        if let Some(file) = open_direct(key, _cache) {
             return Ok(file);
         }
+        let path = &mut key.path;
         #[cfg(target_os = "linux")]
         if let Ok(file) = stdio::open_input(path) {
             // An unlinked FIFO can still have a writer. Keep the descriptor
@@ -168,8 +176,8 @@ fn open_component(path: &mut PathBuf, resolved: bool) -> Result<fs::File> {
         }
         *path = resolve(path)?;
     }
-    stdio::open_input(path)
-        .map_err(|err| anyhow!("failed to read component `{}`: {err}", path.display()))
+    stdio::open_input(&key.path)
+        .map_err(|err| anyhow!("failed to read component `{}`: {err}", key.path.display()))
 }
 
 impl LoadRequest {
@@ -180,7 +188,8 @@ impl LoadRequest {
                 None => Lookup::Miss(source),
             })
         } else {
-            let file = match open_component(&mut self.key.path, matches!(input, Input::Resolved)) {
+            let file = match open_component(&mut self.key, matches!(input, Input::Resolved), cache)
+            {
                 Ok(file) => file,
                 Err(err) => {
                     let _ = self.result.send(Err(err));
