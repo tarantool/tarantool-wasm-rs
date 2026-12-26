@@ -6,7 +6,7 @@ use crate::runtime::tarantool_wasm::SyncWasmStates;
 
 use tarantool::index::{Index as TarantoolIndex, IndexId};
 use tarantool::space::{Space as TarantoolSpace, SpaceId};
-use tarantool::tuple::Tuple as TarantoolTuple;
+use tarantool::tuple::{RawBytes, Tuple as TarantoolTuple};
 
 use crate::bindings::error::{handle_tarantool_error, map_tarantool_error};
 
@@ -75,8 +75,8 @@ impl database::Host for SyncWasmStates {
                 debug_assert_tx_thread();
                 let spc = unsafe { TarantoolSpace::from_id_unchecked(space.id as SpaceId) };
 
-                let tuple = unsafe { TarantoolTuple::from_slice(&tup) };
-                match spc.insert(&tuple) {
+                let tuple = RawBytes::new(&tup);
+                match spc.insert(tuple) {
                     Ok(t) => Ok(tuple_into_ptr(t)),
                     Err(e) => Err(map_tarantool_error(e)),
                 }
@@ -124,8 +124,8 @@ impl database::Host for SyncWasmStates {
                 debug_assert_tx_thread();
                 let spc = unsafe { TarantoolSpace::from_id_unchecked(space.id as SpaceId) };
 
-                let tuple = unsafe { TarantoolTuple::from_slice(&tup) };
-                match spc.replace(&tuple) {
+                let tuple = RawBytes::new(&tup);
+                match spc.replace(tuple) {
                     Ok(t) => Ok(tuple_into_ptr(t)),
                     Err(e) => Err(map_tarantool_error(e)),
                 }
@@ -170,8 +170,8 @@ impl database::Host for SyncWasmStates {
                     )
                 };
 
-                let tuple = unsafe { TarantoolTuple::from_slice(&key) };
-                match ind.delete(&tuple) {
+                let tuple = RawBytes::new(&key);
+                match ind.delete(tuple) {
                     Ok(Some(t)) => Ok(Some(tuple_into_ptr(t))),
                     Ok(None) => Ok(None),
                     Err(e) => Err(map_tarantool_error(e)),
