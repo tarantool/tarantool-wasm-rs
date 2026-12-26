@@ -207,6 +207,10 @@ assert(results[1] == 3 and results[2] == 30)
 wasm.drop(module)
 ```
 
+If the waiting fiber is cancelled, the worker skips queued `wasm.call` and
+`wasm.batch` jobs. A running guest call can finish. The worker checks for
+cancellation before starting each subsequent batch item.
+
 Interface exports use the selector `<interface>::<function>`:
 
 ```lua
@@ -260,7 +264,8 @@ fallback.
 
 `wasm.pipe.spawn` creates a fresh `wasi:cli/run` instance and installs bounded
 binary pipes before the guest starts. It does not attach to an instance already
-started with `wasm.run`.
+started with `wasm.run`. The calling fiber yields during startup. Cancelling
+it before `spawn` returns also requests cancellation of the new worker.
 
 ```lua
 local wasm = require('wasm')
@@ -296,8 +301,9 @@ assert(wasm.drop(module))
 expires, zero bytes from that chunk are accepted. `read` selects either stdout
 or stderr; `read_any` multiplexes both streams and prevents a guest from
 deadlocking when one bounded output fills. Reads return arbitrary chunks rather
-than application records. EOF is reported only after the corresponding queue
-has been drained.
+than application records. If a dedicated reader is waiting on one stream,
+`read_any` can still drain the other. EOF is reported only after the
+corresponding queue has been drained.
 
 `join` waits for the command result and leaves stdin open. Buffered output
 remains readable until `close`. If either output queue can fill, drain both
@@ -468,13 +474,16 @@ local handle = wasm.run(module)
 wasm.cancel(handle)
 ```
 
-Both `join` and `cancel` consume the handle. Calling either operation again on
-the same handle raises an error.
+A single fiber can wait on a handle. Normally, `join` and `cancel` wait for
+the worker to finish and consume the handle. If another fiber is already
+waiting, `cancel` requests cancellation and returns `true` immediately. The
+original waiter receives the result and consumes the handle. A concurrent
+`join` or any use of a consumed handle raises an error.
 
-Guest transaction begin is supported only during `wasm.run`, where execution
-can move onto the Tarantool TX thread until commit or rollback. Isolated calls,
-sessions, and interpreter calls reject transaction begin because they cannot
-preserve a Tarantool fiber transaction across host calls.
+`wasm.run` and `wasm.pipe.spawn` support guest transactions. A dedicated
+Tarantool fiber owns each transaction and executes its host calls until
+commit or rollback. The guest stays on its worker thread. Isolated calls,
+sessions and interpreter calls reject transaction begin.
 
 ## Configuration
 

@@ -36,12 +36,11 @@ use std::{
 use anyhow::{anyhow, Context, Result};
 use lazy_static::lazy_static;
 use rmpv::Value as RmpvValue;
-use tarantool::{coio::coio_call, fiber, trigger::on_shutdown};
+use tarantool::{fiber, trigger::on_shutdown};
 use tokio::{runtime::Builder, sync::mpsc};
 use wasmtime::{
     component::{
-        types::ComponentItem, Component, ComponentExportIndex, HasData, Instance, InstancePre,
-        Linker, ResourceTable,
+        Component, ComponentExportIndex, HasData, Instance, InstancePre, Linker, ResourceTable,
     },
     Cache, CacheConfig, Engine, Precompiled, ResourceLimiter, Store, StoreLimits,
     StoreLimitsBuilder,
@@ -62,40 +61,32 @@ use crate::runtime::{
 };
 
 use self::{
-    calls::{
-        execute_call_job, execute_call_job_on_instance, execute_session_call_job_on_instance,
-        resolve_call_export_index, CallScratch, ExportCache,
-    },
+    calls::{CallScratch, ExportCache},
     execution::{
-        current_session_id, join_handle_via_coio, worker_result_channel, CallJob, ExportCacheKey,
+        current_session_id, join_worker, worker_result_channel, CallJob, ExportCacheKey,
         WasmRunEntry, WorkerResultSender, WorkerStartup,
     },
-    exports::{collect_exports, export_info_from_component_func},
     interpreter::{
-        close_interpreter_impl, run_interpreter_worker, start_wasm_interpreter_export_call,
-        tt_wasm_interpreter_drop_resource, tt_wasm_interpreter_drop_resource_detached,
-        InterpreterCommand, SharedInterpreterEntry,
+        close_interpreter_impl, run_interpreter_worker, start_wasm_interpreter_drop_resource,
+        start_wasm_interpreter_export_call, InterpreterCommand, SharedInterpreterEntry,
     },
     linker::{build_runtime_linker, runtime_config},
     reentrancy::{current_call_chain, ensure_target_not_active},
-    registry::{ExportMap, ModuleMode, PreparedComponent, RuntimeState},
+    registry::{LoadedModule, ModuleExecution, RuntimeState},
     resources::{SessionCallResult, SessionResources},
     session::{close_session_impl, SessionCommand, WasmSession},
     shutdown::shutdown_runtime,
-    store::{init_store, instantiate_with_call_chain, reset_store_fuel},
+    store::instantiate_with_call_chain,
     threading::spawn_tt_thread,
-    worker_pool::{StatelessExecution, StatelessWorkerPool},
+    worker_pool::StatelessWorkerPool,
 };
 
-#[allow(unused_imports)]
-pub use self::session::{tt_wasm_session_call_function, tt_wasm_session_call_functions};
 pub use self::{
     execution::tt_wasm_run_module,
     interpreter::{tt_wasm_interpreter_call, tt_wasm_interpreter_exec, tt_wasm_interpreter_key},
     pipe::{tt_wasm_pipe_spawn, PipeStream, DEFAULT_PIPE_CAPACITY, MAX_PIPE_CAPACITY},
     registry::{
-        tt_wasm_drop_module, tt_wasm_export_names, tt_wasm_load_module,
-        tt_wasm_precompile_component, tt_wasm_stats, ExportInfo,
+        tt_wasm_drop_module, tt_wasm_load_module, tt_wasm_precompile_component, tt_wasm_stats,
     },
     session::{tt_wasm_close_session, tt_wasm_open_session},
     store::WasmConfig,
@@ -104,11 +95,12 @@ pub(crate) use self::{
     execution::{
         start_wasm_call_function, start_wasm_call_functions, WasmRunHandle, WorkerResultReceiver,
     },
+    exports::tt_wasm_export_names,
     pipe::WasmPipeProcess,
     reentrancy::{install_call_chain, CallChain},
     session::{
-        start_wasm_instance_call, start_wasm_session_call_functions_with_ownership,
-        tt_wasm_bind_instance, tt_wasm_close_instance_detached, tt_wasm_instance_drop_resource,
+        start_wasm_instance_call, start_wasm_instance_drop_resource, start_wasm_session_batch,
+        tt_wasm_bind_instance, tt_wasm_close_instance_detached,
         tt_wasm_instance_drop_resource_detached, WasmInstanceTarget,
     },
     store::SyncWasmStates,

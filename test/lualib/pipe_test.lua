@@ -24,6 +24,17 @@ g.after_each(function(cg)
     end
 end)
 
+g.test_write_after_guest_exit_reports_closed_reader = function(cg)
+    cg.process = wasm.pipe.spawn(cg.module, {
+        inherit_env = false,
+        env = {EXIT_CODE = '0'},
+    }, {capacity = 1})
+    t.assert(cg.process:join({timeout_ms = 5000}))
+    t.assert_not(cg.process:is_alive())
+    t.assert_error_msg_contains('pipe reader is closed', cg.process.write,
+        cg.process, 'x', {timeout_ms = 1000})
+end
+
 g.test_join_preserves_binary_output_and_eof = function(cg)
     cg.process = wasm.pipe.spawn(cg.module, nil, {capacity = 64})
     local payload = 'left\0right\255'
@@ -36,6 +47,46 @@ g.test_join_preserves_binary_output_and_eof = function(cg)
     data, eof = cg.process:read({max_bytes = 64, timeout_ms = 1000})
     t.assert_equals(data, '')
     t.assert(eof)
+end
+
+g.test_uncontended_io_needs_no_fiber_channel = function(cg)
+    local process = wasm.pipe.spawn(cg.module)
+    cg.process = process
+    local channel, count = fiber.channel, 0
+    fiber.channel = function(...)
+        count = count + 1
+        return channel(...)
+    end
+    local ok, err = pcall(function()
+        local data = string.rep('x', 4096)
+        local opts = {timeout_ms = 5000}
+        t.assert(process:write(data, opts))
+        t.assert_equals(process:read(opts), data)
+        t.assert(process:write(data, opts))
+        t.assert_equals({process:read_any(opts)}, {'stdout', data, false})
+    end)
+    fiber.channel = channel
+    t.assert(ok, tostring(err))
+    t.assert_equals(count, 0)
+end
+
+g.test_queued_readers_keep_order_after_cancellation = function(cg)
+    local process = wasm.pipe.spawn(cg.module)
+    cg.process = process
+    local opts = {max_bytes = 1, timeout_ms = 5000}
+    local function reader()
+        local f = fiber.create(process.read, process, opts)
+        f:set_joinable(true)
+        return f
+    end
+    local first, second, third = reader(), reader(), reader()
+    first:cancel()
+    t.assert_not(first:join(5))
+    t.assert(process:write('abc'))
+    t.assert(process:close_stdin())
+    t.assert_equals({second:join(5)}, {true, 'a', false})
+    t.assert_equals({third:join(5)}, {true, 'b', false})
+    t.assert_equals(process:read(opts), 'c')
 end
 
 g.test_concurrent_round_trips_are_isolated = function(cg)
@@ -95,6 +146,35 @@ g.test_atomic_write_timeout = function(cg)
     t.assert(cg.process:close_stdin())
     local data = cg.process:read({max_bytes = 8, timeout_ms = 1000})
     t.assert_equals(data, 'abcd')
+end
+
+g.test_read_any_skips_busy_stderr = function(cg)
+    local process = wasm.pipe.spawn(cg.module, nil, {capacity = 4})
+    cg.process = process
+    local done = fiber.channel(1)
+    fiber.create(function()
+        done:put({pcall(process.read, process, {stream = 'stderr', timeout_ms = 5000})})
+    end)
+    -- EOF on stderr depends on draining the full stdout queue.
+    assert(process:write('abcd', {timeout_ms = 1000}))
+    assert(process:write('efgh', {timeout_ms = 1000}))
+    assert(process:close_stdin())
+    t.assert_equals({process:read_any({timeout_ms = 1000})}, {'stdout', 'abcd', false})
+    t.assert_equals(process:read({timeout_ms = 1000}), 'efgh')
+    t.assert_equals(done:get(1), {true, '', true})
+    t.assert(process:join({timeout_ms = 1000}))
+end
+
+g.test_cancel_pipe_spawn_before_publication = function(cg)
+    local before = wasm.stats().current.runs
+    local done = fiber.channel(1)
+    local worker = fiber.create(function() done:put({pcall(wasm.pipe.spawn, cg.module)}) end)
+    t.assert(done:is_empty(), 'pipe.spawn did not yield during startup')
+    worker:cancel()
+    local ok, err = unpack(assert(done:get(2)))
+    t.assert_not(ok)
+    t.assert_str_contains(tostring(err), 'cancel')
+    t.assert_equals(wasm.stats().current.runs, before)
 end
 
 g.test_read_any_drains_both_outputs = function(cg)

@@ -162,10 +162,18 @@ the active instance chain through nested calls and associates it with the
 current Tarantool fiber. Calling an instance already present in that chain
 returns `reentrant WASM call rejected` before a command is queued.
 
-This rejects both direct recursion such as `A -> Lua -> A` and cycles such as
-`A -> Lua -> B -> Lua -> A`. Calls from unrelated Tarantool fibers keep
-separate chains, so a suspended callback does not make another component call
-look recursive.
+This rejects direct recursion such as `A -> Lua -> A` and cycles such as
+`A -> Lua -> B -> Lua -> A`. A callback also cannot wait for a worker that
+is waiting for another callback. This prevents two independent callbacks
+from blocking each other during `close_session`, `drop`, and `join`. The
+same check precedes cancellation in `wasm.cancel` and `process:close()`,
+which also wait for the worker to finish. Pipe reads and writes can proceed
+when the buffer allows immediate progress. The runtime rejects a callback
+that would have to wait for its own guest to read or write.
+Top-level calls from other fibers can still queue work for a busy session
+or interpreter. During a callback, stateless `wasm.call` and `wasm.batch`
+require an idle worker, even when a child fiber submits the call. If the
+pool has no idle workers, the call fails immediately.
 
 ## Execution constraints
 

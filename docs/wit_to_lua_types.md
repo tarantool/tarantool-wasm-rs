@@ -7,8 +7,8 @@ Reference: [WIT Type System Specification](https://component-model.bytecodeallia
 | WIT Type                  | Lua Representation             | Notes                                          |
 | ------------------------- | -------------------------------| ---------------------------------------------- |
 | `bool`                    | `true` / `false`               | Boolean literal                                |
-| `s8`, `s16`, `s32`, `s64` | `number`                       | Signed integers                                |
-| `u8`, `u16`, `u32`, `u64` | `number` or `uint64_t` cdata   | Values above `i64::MAX` are returned as LuaJIT cdata |
+| `s8`, `s16`, `s32`, `u8`, `u16`, `u32` | `number` | Exact integers |
+| `s64`, `u64` | `number` or LuaJIT integer cdata | See [Integer ranges](#integer-ranges) |
 | `f32`, `f64`              | `number`                       | Floating point values                          |
 | `char`                    | `string` (1-character)         | UTF-8 single character                         |
 | `string`                  | `string`                       | UTF-8 string                                   |
@@ -43,6 +43,19 @@ component:t_bool(false)
 component:t_bool(-3)      -- `x` interpreted as false
 component:t_bool("yes")   -- `x` interpreted as false
 ```
+
+### Integer ranges
+
+The host checks signed and unsigned integer arguments against the range of
+the declared WIT type before calling the guest. For example, passing `256`
+to a `u8` parameter raises an error. The same check applies to integers
+inside lists, records, and other compound values.
+
+The host returns integers from `-(2^53 - 1)` through `2^53 - 1` as Lua
+numbers. Outside this range it returns LuaJIT cdata to preserve all bits.
+Negative values use `int64_t` and positive values use `uint64_t`. Pass large
+arguments as cdata too, for example `9007199254740993ULL`. A Lua number may
+already have lost precision before the call.
 
 ### Types: `s8`, `s16`, `s32`, `s64`
 
@@ -153,9 +166,9 @@ else
 end
 ```
 
-> **Limitations**:
-> `result<T, E>` **can only be used as a return type**.
-> It **is not supported** as a function parameter in the current Tarantool WASM implementation.
+> `wasm.call` supports `result<T, E>` only as a return type.
+> `wasm.session_call` also accepts it as an argument. Pass `{true, value}`
+> for the success case or `{false, err}` for the error case.
 
 > **Notes**:
 > Also it's important to understand that the behavior of `result<T, E>` in WebAssembly
@@ -209,7 +222,8 @@ component:t_variant({any = true})
 component:t_variant({restricted = {"a", "b"}})
 ```
 
-For a payload-less case, the input uses `{ none = true }`. The current return
+For a payload-less case, pass `{ none = true }`. Both `wasm.call` and
+`wasm.session_call` reject payloads such as `{ none = 42 }`. The current return
 conversion produces an empty table (`{}`), because Lua tables cannot retain a
 key whose value is `nil`.
 
@@ -288,10 +302,13 @@ second:drop()
 wasm.drop(module)
 ```
 
-The userdata methods `type()`, `owned()`, and `is_alive()` expose local handle
-metadata. `drop()` returns `true` when it releases a live handle and `false`
-after an earlier explicit drop. Lua garbage collection schedules a fallback
-drop, but applications should call `drop()` when release timing matters.
+The userdata methods `type()` and `owned()` expose local handle metadata.
+`is_alive()` checks ownership and whether the instance is still available.
+`drop()` returns `true` when it releases a live handle. Both methods return
+`false` after explicit release, ownership transfer, session close or a session
+trap. A shared interpreter invalidates its handles on a trap or when its last
+module identifier is dropped. Lua garbage collection schedules a fallback drop.
+Call `drop()` explicitly when release timing matters.
 
 Resources are instance-affine. Passing a handle to a function bound to another
 component instance raises an error before entering the component. Proxies for

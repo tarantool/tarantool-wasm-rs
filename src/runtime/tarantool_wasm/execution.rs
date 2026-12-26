@@ -1,17 +1,26 @@
 use super::*;
 
+// The registry must keep an unjoined command cancellable at shutdown, even
+// after Lua collects its handle. The last of the worker and handle removes it.
+struct RunRegistration(u64);
+
+impl Drop for RunRegistration {
+    fn drop(&mut self) {
+        runtime_state.runs.write().unwrap().remove(&self.0);
+    }
+}
+
 pub(crate) struct WasmRunHandle {
-    run_id: u64,
+    _registration: Arc<RunRegistration>,
     entry: Arc<WasmRunEntry>,
 }
 
 impl WasmRunHandle {
-    fn new(run_id: u64, entry: Arc<WasmRunEntry>) -> Self {
-        Self { run_id, entry }
-    }
-
-    pub(crate) fn cancel(&self) -> Result<()> {
-        self.entry.cancel_tx.request();
+    pub(crate) fn prepare_join(&self, cancel: bool) -> Result<()> {
+        reentrancy::check_worker_wait(&self.entry.join_handle, "background run")?;
+        if cancel {
+            self.entry.cancel_tx.request();
+        }
         Ok(())
     }
 
@@ -24,107 +33,47 @@ impl WasmRunHandle {
             .is_none_or(JoinHandle::is_finished)
     }
 
-    pub(crate) fn join(&mut self) -> Result<()> {
-        let handle = self.take_join_handle()?;
-        handle
-            .join()
-            .unwrap_or_else(|_| Err(anyhow!("thread panicked")))
-    }
-
-    pub(crate) fn take_join_handle(&mut self) -> Result<JoinHandle<Result<()>>> {
-        runtime_state.runs.write().unwrap().remove(&self.run_id);
-        self.entry
+    pub(crate) fn join(self) -> Result<()> {
+        let handle = self
+            .entry
             .join_handle
             .lock()
             .unwrap()
             .take()
-            .ok_or_else(|| anyhow!("join handle already taken"))
+            .ok_or_else(|| anyhow!("join handle already taken"))?;
+        handle
+            .join()
+            .unwrap_or_else(|_| Err(anyhow!("thread panicked")))
     }
 }
 
-pub(super) struct WorkerResultSender<T> {
-    sender: Option<std_mpsc::Sender<Result<T>>>,
-    finished: Arc<AtomicBool>,
-}
-
-impl<T> WorkerResultSender<T> {
-    pub(super) fn send(
-        mut self,
-        result: Result<T>,
-    ) -> std::result::Result<(), std_mpsc::SendError<Result<T>>> {
-        self.sender
-            .take()
-            .expect("worker result sender must be available")
-            .send(result)
-    }
-}
-
-impl<T> Drop for WorkerResultSender<T> {
-    fn drop(&mut self) {
-        drop(self.sender.take());
-        // Lua polls this flag. A queued wakeup could interrupt the fiber's next wait.
-        self.finished.store(true, Ordering::Release);
-    }
-}
+pub(super) type WorkerResultSender<T> = tokio::sync::oneshot::Sender<Result<T>>;
 
 pub(crate) struct WorkerResultReceiver<T> {
-    receiver: std_mpsc::Receiver<Result<T>>,
-    finished: Arc<AtomicBool>,
+    receiver: tokio::sync::oneshot::Receiver<Result<T>>,
     started: std::time::Instant,
 }
 
 impl<T> WorkerResultReceiver<T> {
-    pub(super) fn recv(self) -> Result<T>
-    where
-        T: Send + 'static,
-    {
-        debug_assert_tx_thread();
-        let mut result: Result<T> = Err(anyhow!("failed to receive worker response"));
-        coio_call(
-            &mut |receiver: Box<std_mpsc::Receiver<Result<T>>>| {
-                result = receiver
-                    .recv()
-                    .unwrap_or_else(|_| Err(anyhow!("worker stopped unexpectedly")));
-                0
-            },
-            self.receiver,
-        );
+    pub(crate) async fn recv(self) -> Result<T> {
+        let result = self.receiver.await;
         metrics::observe_worker_wait(self.started.elapsed());
-        result
+        result.map_err(|_| anyhow!("worker stopped unexpectedly"))?
     }
 
-    pub(crate) fn is_ready(&self) -> bool {
-        self.finished.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn recv_ready(self) -> Result<T> {
-        debug_assert_tx_thread();
-        let ready = if self.is_ready() {
-            Ok(())
-        } else {
-            Err(anyhow!("worker response is not ready"))
-        };
-        let result = ready.and_then(|()| {
-            self.receiver
-                .recv()
-                .unwrap_or_else(|_| Err(anyhow!("worker stopped unexpectedly")))
-        });
-        metrics::observe_worker_wait(self.started.elapsed());
-        result
+    // Even a fast startup must allow cancellation before publication.
+    pub(super) async fn wait_for_startup(self) -> Result<T> {
+        tokio::task::yield_now().await;
+        self.recv().await
     }
 }
 
 pub(super) fn worker_result_channel<T>() -> (WorkerResultSender<T>, WorkerResultReceiver<T>) {
-    let (sender, receiver) = std_mpsc::channel();
-    let finished = Arc::new(AtomicBool::new(false));
+    let (sender, receiver) = tokio::sync::oneshot::channel();
     (
-        WorkerResultSender {
-            sender: Some(sender),
-            finished: Arc::clone(&finished),
-        },
+        sender,
         WorkerResultReceiver {
             receiver,
-            finished,
             started: std::time::Instant::now(),
         },
     )
@@ -133,6 +82,62 @@ pub(super) fn worker_result_channel<T>() -> (WorkerResultSender<T>, WorkerResult
 pub(super) struct WorkerStartup {
     pub(super) caller_chain: CallChain,
     pub(super) ready_tx: WorkerResultSender<()>,
+    pub(super) cancelled: Arc<AtomicBool>,
+}
+
+pub(super) struct CancelStartup {
+    engine: Engine,
+    flag: std::sync::Weak<AtomicBool>,
+}
+
+impl CancelStartup {
+    pub(super) fn new(engine: &Engine) -> Self {
+        Self {
+            engine: engine.clone(),
+            flag: std::sync::Weak::new(),
+        }
+    }
+
+    pub(super) fn arm(&mut self) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(false));
+        self.flag = Arc::downgrade(&flag);
+        flag
+    }
+}
+
+impl Drop for CancelStartup {
+    fn drop(&mut self) {
+        if let Some(flag) = self.flag.upgrade() {
+            flag.store(true, Ordering::Release);
+            drop(flag); // Only the worker should keep the epoch ticker alive.
+            let worker = self.flag.clone();
+            crate::runtime::wasm_fiber::interrupt_until(&self.engine, move || {
+                worker.strong_count() == 0
+            });
+        }
+    }
+}
+
+impl WorkerStartup {
+    pub(super) fn channel(
+        engine: &Engine,
+    ) -> (Self, impl std::future::Future<Output = Result<()>>) {
+        let (ready_tx, ready_rx) = worker_result_channel();
+        let mut guard = CancelStartup::new(engine);
+        let cancelled = guard.arm();
+        let startup = Self {
+            caller_chain: current_call_chain(),
+            ready_tx,
+            cancelled,
+        };
+        let ready = async move {
+            // The store releases its flag before publication. An earlier
+            // drop of this future interrupts even a CPU-bound start function.
+            let _guard = guard;
+            ready_rx.wait_for_startup().await
+        };
+        (startup, ready)
+    }
 }
 
 #[derive(Clone, Debug, Hash, Eq, PartialEq)]
@@ -170,6 +175,21 @@ impl CallJob {
         self
     }
 
+    pub(super) fn batch(
+        calls: Vec<(Option<String>, String, Vec<RmpvValue>)>,
+        chain: &[ThreadId],
+    ) -> Vec<Self> {
+        let caller = current_session_id();
+        calls
+            .into_iter()
+            .map(|call| {
+                Self::from(call)
+                    .with_caller_session_id(caller)
+                    .with_call_chain(chain.to_vec())
+            })
+            .collect()
+    }
+
     pub(super) fn cache_key(&self) -> ExportCacheKey {
         ExportCacheKey {
             interface: self.interface.clone(),
@@ -194,89 +214,89 @@ pub(super) struct WasmRunEntry {
     pub(super) join_handle: Mutex<Option<JoinHandle<Result<()>>>>,
 }
 
-pub(super) fn join_handle_via_coio<T: Send + 'static>(handle: JoinHandle<Result<T>>) -> Result<T> {
-    debug_assert_tx_thread();
-    let mut result: Result<T> = Err(anyhow!("failed to join worker thread"));
-    coio_call(
-        &mut |h: Box<JoinHandle<Result<T>>>| {
-            result = h.join().unwrap_or_else(|_| Err(anyhow!("thread panicked")));
-            0
-        },
-        handle,
-    );
+pub(super) async fn join_worker(handle: JoinHandle<Result<()>>) -> Result<()> {
+    while !handle.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    handle
+        .join()
+        .unwrap_or_else(|_| Err(anyhow!("thread panicked")))
+}
+
+pub(super) async fn join_closing_worker(
+    slot: &Mutex<Option<JoinHandle<Result<()>>>>,
+) -> Result<()> {
+    // Saved proxies check the worker ID while the join yields TX.
+    let handle = slot.lock().unwrap().take();
+    let Some(handle) = handle else { return Ok(()) };
+    let started = std::time::Instant::now();
+    let result = join_worker(handle).await;
+    metrics::observe_worker_wait(started.elapsed());
     result
 }
 
-/// Run a loaded module in a background thread, returning a join handle.
-pub fn tt_wasm_run_module(module_uid: String, config: Option<WasmConfig>) -> Result<WasmRunHandle> {
-    lifecycle::ensure_running()?;
-    let loaded = runtime_state
-        .modules
-        .read()
-        .unwrap()
-        .get(&module_uid)
-        .ok_or_else(|| anyhow::anyhow!("module `{}` not found", module_uid))?
-        .clone();
-    let instance_pre = loaded.instance_pre;
-    let mut cfg = loaded.config;
-    if let Some(over) = config {
-        cfg = over;
-    }
-    if cfg.max_instructions.is_some() && !loaded.fuel {
-        return Err(anyhow::anyhow!(
-            "module `{}` was loaded without fuel support",
-            module_uid
-        ));
-    }
-    let fuel = loaded.fuel;
-    let (canceler_tx, canceler_rx) = std_mpsc::channel();
-    let handle = spawn_tt_thread("wasm".to_string(), move || {
-        let engine = if fuel {
-            &runtime_state.fuel_engine
-        } else {
-            &runtime_state.engine
-        };
-        let wasi_view = match SyncWasmStates::new(cfg.clone()) {
-            Ok(wasi_view) => wasi_view,
-            Err(err) => {
-                let message = format!("{err:#}");
-                let _ = canceler_tx.send(Err(anyhow!("{message}")));
-                return Err(anyhow!(message));
-            }
-        };
-        let mut store = Store::new(engine, wasi_view);
-        store.limiter(|state| &mut state.limits);
-        if fuel {
-            let limit = cfg.max_instructions.unwrap_or(u64::MAX);
-            let _ = store.set_fuel(limit);
+// If the starting fiber is cancelled after the worker sends its canceler
+// but before TX registers the run, the channel drops this guard.
+struct PendingRun(Option<WasmFiberCanceler>);
+
+impl Drop for PendingRun {
+    fn drop(&mut self) {
+        if let Some(canceler) = self.0.take() {
+            canceler.request();
         }
+    }
+}
 
-        crate::runtime::wasm_fiber::configure_epoch_deadline(&mut store, None);
-
-        let fiber = WasmFiber::new(store, instance_pre)?;
-        let _ = canceler_tx.send(Ok(fiber.canceler()));
-        fiber.block_on()?;
-        Ok::<(), anyhow::Error>(())
+pub(super) async fn start_command(
+    name: &str,
+    execution: ModuleExecution,
+    streams: Option<pipe::PipeWasiStreams>,
+    run: impl FnOnce(WasmFiber) -> Result<()> + Send + 'static,
+) -> Result<(JoinHandle<Result<()>>, WasmFiberCanceler)> {
+    let (canceler_tx, canceler_rx) = worker_result_channel();
+    let handle = spawn_tt_thread(name.to_string(), move || {
+        let cancelled = || canceler_tx.is_closed();
+        let store = execution.init_store(match streams {
+            Some(streams) => store::StoreIo::Pipe(streams),
+            None => store::StoreIo::Files(&cancelled),
+        })?;
+        let fiber = WasmFiber::new(store, execution.instance_pre)?;
+        if canceler_tx
+            .send(Ok(PendingRun(Some(fiber.canceler()))))
+            .is_err()
+        {
+            return Ok(());
+        }
+        run(fiber)
     })?;
-    let cancel_tx = match canceler_rx.recv() {
-        Ok(Ok(cancel_tx)) => cancel_tx,
-        Ok(Err(err)) => {
-            let _ = join_handle_via_coio(handle);
+    let mut pending = match canceler_rx.wait_for_startup().await {
+        Ok(pending) => pending,
+        Err(err) => {
+            // Initialization failures are returned by the worker itself.
+            join_worker(handle).await?;
             return Err(err);
         }
-        Err(_) => {
-            return match join_handle_via_coio(handle) {
-                Err(err) => Err(err),
-                Ok(()) => Err(anyhow!("failed to receive fiber cancel handle")),
-            };
-        }
     };
-    if let Err(err) = lifecycle::ensure_running() {
-        cancel_tx.request();
-        let _ = join_handle_via_coio(handle);
-        return Err(err);
-    }
+    lifecycle::ensure_running()?;
+    let cancel_tx = pending.0.take().expect("new run has a canceler");
+    Ok((handle, cancel_tx))
+}
+
+/// Run a loaded module in a background thread, returning a join handle.
+pub async fn tt_wasm_run_module(
+    module_uid: String,
+    config: Option<WasmConfig>,
+) -> Result<WasmRunHandle> {
+    lifecycle::ensure_running()?;
+    let execution = ModuleExecution::get(&module_uid, config)?;
     let run_id = runtime_state.next_run_uid.fetch_add(1, Ordering::Relaxed);
+    let registration = Arc::new(RunRegistration(run_id));
+    let worker_registration = Arc::clone(&registration);
+    let (handle, cancel_tx) = start_command("wasm", execution, None, move |fiber| {
+        let _registration = worker_registration;
+        fiber.block_on()
+    })
+    .await?;
     let entry = Arc::new(WasmRunEntry {
         cancel_tx,
         join_handle: Mutex::new(Some(handle)),
@@ -286,70 +306,104 @@ pub fn tt_wasm_run_module(module_uid: String, config: Option<WasmConfig>) -> Res
         .write()
         .unwrap()
         .insert(run_id, Arc::clone(&entry));
-    Ok(WasmRunHandle::new(run_id, entry))
+    Ok(WasmRunHandle {
+        _registration: registration,
+        entry,
+    })
 }
 
-/// Start a single exported function call without waiting on the Tarantool thread.
+fn submit_stateless<T>(
+    module_uid: &str,
+    submit: impl FnOnce(&mut StatelessWorkerPool, ModuleExecution, WorkerResultSender<T>) -> Result<()>,
+) -> Result<WorkerResultReceiver<T>> {
+    lifecycle::ensure_running()?;
+    let execution = ModuleExecution::get(module_uid, None)?;
+    let (tx, rx) = worker_result_channel();
+    let mut pool = runtime_state.stateless_workers.lock().unwrap();
+    let pool = match pool.as_mut() {
+        Some(pool) => pool,
+        None => pool.insert(StatelessWorkerPool::new()?),
+    };
+    submit(pool, execution, tx)?;
+    Ok(rx)
+}
+
 pub(crate) fn start_wasm_call_function(
     module_uid: String,
     interface: Option<String>,
     func: String,
     args: Vec<RmpvValue>,
 ) -> Result<WorkerResultReceiver<RmpvValue>> {
-    lifecycle::ensure_running()?;
-    let caller_session_id = current_session_id();
-    let call_chain = current_call_chain();
-    let loaded = runtime_state
-        .modules
-        .read()
-        .unwrap()
-        .get(&module_uid)
-        .ok_or_else(|| anyhow::anyhow!("module `{}` not found", module_uid))?
-        .clone();
-
     let job = CallJob::new(interface, func, args)
-        .with_caller_session_id(caller_session_id)
-        .with_call_chain(call_chain);
-    let (result_tx, result_rx) = worker_result_channel();
-    let mut pool = runtime_state.stateless_workers.lock().unwrap();
-    let pool = match pool.as_ref() {
-        Some(pool) => pool,
-        None => pool.insert(StatelessWorkerPool::new()?),
-    };
-    pool.submit_call(StatelessExecution::new(loaded), job, result_tx)?;
-
-    Ok(result_rx)
+        .with_caller_session_id(current_session_id())
+        .with_call_chain(current_call_chain());
+    submit_stateless(&module_uid, |pool, execution, tx| {
+        pool.submit_call(execution, job, tx)
+    })
 }
 
-/// Start a batch of exported calls on one persistent worker.
 pub(crate) fn start_wasm_call_functions(
     module_uid: String,
     calls: Vec<(Option<String>, String, Vec<RmpvValue>)>,
 ) -> Result<WorkerResultReceiver<Vec<RmpvValue>>> {
-    lifecycle::ensure_running()?;
-    let caller_session_id = current_session_id();
-    let call_chain = current_call_chain();
-    let loaded = runtime_state
-        .modules
-        .read()
-        .unwrap()
-        .get(&module_uid)
-        .ok_or_else(|| anyhow::anyhow!("module `{}` not found", module_uid))?
-        .clone();
+    let chain = current_call_chain();
+    let jobs = CallJob::batch(calls, &chain);
+    submit_stateless(&module_uid, |pool, execution, tx| {
+        pool.submit_batch(execution, jobs, &chain, tx)
+    })
+}
 
-    let jobs = calls
-        .into_iter()
-        .map(|call| CallJob::from(call).with_caller_session_id(caller_session_id))
-        .map(|job| job.with_call_chain(call_chain.clone()))
-        .collect::<Vec<_>>();
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let (result_tx, result_rx) = worker_result_channel();
-    let mut pool = runtime_state.stateless_workers.lock().unwrap();
-    let pool = match pool.as_ref() {
-        Some(pool) => pool,
-        None => pool.insert(StatelessWorkerPool::new()?),
-    };
-    pool.submit_batch(StatelessExecution::new(loaded), jobs, result_tx)?;
+    #[test]
+    fn worker_result_distinguishes_success_failure_and_disconnect() {
+        let rt = Builder::new_current_thread().build().unwrap();
+        let (tx, rx) = worker_result_channel();
+        tx.send(Ok(42)).unwrap();
+        assert_eq!(rt.block_on(rx.recv()).unwrap(), 42);
+        let (tx, rx) = worker_result_channel::<()>();
+        tx.send(Err(anyhow!("guest error"))).unwrap();
+        assert_eq!(
+            rt.block_on(rx.recv()).unwrap_err().to_string(),
+            "guest error"
+        );
+        let (tx, rx) = worker_result_channel::<()>();
+        drop(tx);
+        assert_eq!(
+            rt.block_on(rx.recv()).unwrap_err().to_string(),
+            "worker stopped unexpectedly"
+        );
+    }
 
-    Ok(result_rx)
+    #[test]
+    fn cancelling_a_waiter_closes_its_queued_command() {
+        let (tx, rx) = worker_result_channel::<()>();
+        assert!(!tx.is_closed());
+        drop(rx.recv());
+        assert!(tx.is_closed());
+    }
+
+    #[test]
+    fn closing_worker_releases_the_lock_before_yielding_and_preserves_its_error() {
+        use std::future::Future;
+        use std::task::{Context, Waker};
+
+        let (tx, rx) = std_mpsc::channel();
+        let handle = thread::spawn(move || {
+            rx.recv_timeout(Duration::from_secs(5))?;
+            Err(anyhow!("worker failed"))
+        });
+        let slot = Mutex::new(Some(handle));
+        let mut join = std::pin::pin!(join_closing_worker(&slot));
+        assert!(join
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        assert!(slot.try_lock().unwrap().is_none());
+        tx.send(()).unwrap();
+        let rt = Builder::new_current_thread().build().unwrap();
+        assert_eq!(rt.block_on(join).unwrap_err().to_string(), "worker failed");
+    }
 }

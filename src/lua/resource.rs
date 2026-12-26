@@ -6,12 +6,13 @@ use std::sync::{
 use mlua::prelude::*;
 use rmpv::Value as RmpvValue;
 
-use super::api::{start_instance_call, wrap_instance_call, LuaInstanceCallHandle};
+use super::session::instance_call;
+use super::task::{self, OnCancel};
 use crate::runtime::{
-    convert::{from_rmpv, to_rmpv},
+    convert::{from_rmpv_with_ext, to_rmpv_with_userdata},
     tarantool_wasm::{
-        resources::{decode_resource_handle, encode_resource_argument},
-        tt_wasm_close_instance_detached, tt_wasm_instance_drop_resource,
+        resources::{decode_resource_handle, encode_resource_argument, SessionCallResult},
+        start_wasm_instance_drop_resource, tt_wasm_close_instance_detached,
         tt_wasm_instance_drop_resource_detached, WasmInstanceTarget,
     },
 };
@@ -58,9 +59,15 @@ struct ResourceState {
     alive: AtomicBool,
 }
 
+impl ResourceState {
+    fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire) && self.instance.target().resource_is_current(self.id)
+    }
+}
+
 impl Drop for ResourceState {
     fn drop(&mut self) {
-        if self.alive.swap(false, Ordering::AcqRel) {
+        if *self.alive.get_mut() {
             tt_wasm_instance_drop_resource_detached(self.instance.target(), self.id);
         }
     }
@@ -70,20 +77,16 @@ impl Drop for ResourceState {
 pub(crate) struct LuaWasmResource(Arc<ResourceState>);
 
 impl LuaWasmResource {
-    fn drop_explicit(&self) -> LuaResult<bool> {
-        if self
-            .0
-            .alive
-            .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+    async fn drop_explicit(&self) -> LuaResult<bool> {
+        if !self.0.is_alive() {
             return Ok(false);
         }
-        if let Err(err) = tt_wasm_instance_drop_resource(self.0.instance.target(), self.0.id) {
-            self.0.alive.store(true, Ordering::Release);
-            return Err(mlua::Error::external(err));
-        }
-        Ok(true)
+        // Dispatch and invalidate on TX before yielding. A rejected dispatch
+        // leaves ownership intact, but a failed destructor cannot restore it.
+        let result = start_wasm_instance_drop_resource(self.0.instance.target(), self.0.id)
+            .map_err(mlua::Error::external)?;
+        self.0.alive.store(false, Ordering::Release);
+        result.recv().await.map_err(mlua::Error::external)
     }
 
     fn encode(&self, instance: &InstanceLease) -> LuaResult<RmpvValue> {
@@ -95,57 +98,79 @@ impl LuaWasmResource {
         if !self.0.alive.load(Ordering::Acquire) {
             return Err(LuaError::runtime("WIT resource has been dropped"));
         }
+        // Dispatch checks the session once per batch. Only an interpreter can
+        // replace its store while retaining the same instance identity.
+        if matches!(instance.target(), WasmInstanceTarget::Interpreter(_))
+            && !instance.target().resource_is_current(self.0.id)
+        {
+            return Err(LuaError::runtime(format!(
+                "resource #{} is no longer available",
+                self.0.id
+            )));
+        }
         Ok(encode_resource_argument(self.0.id))
     }
 
-    fn start_method_call(
-        &self,
-        lua: &Lua,
-        method: &str,
+    async fn method_call(
+        self,
+        lua: Lua,
+        method: String,
         args: LuaMultiValue,
-    ) -> LuaResult<LuaInstanceCallHandle> {
-        if !self.0.alive.load(Ordering::Acquire) {
-            return Err(LuaError::runtime("WIT resource has been dropped"));
-        }
+    ) -> LuaResult<LuaValue> {
         let mut iter = args.into_iter();
         let _self = iter.next();
-        let mut values = vec![encode_resource_argument(self.0.id)];
+        let mut values = vec![self.encode(&self.0.instance)?];
         let mut used = vec![self.clone()];
         for value in iter {
             values.push(to_rmpv_with_instance_tracking(
-                lua,
+                &lua,
                 &value,
                 self.0.instance.as_ref(),
                 &mut used,
             )?);
         }
-        start_instance_call(
+        instance_call(
+            &lua,
             Arc::clone(&self.0.instance),
             self.0.interface.clone(),
             format!("[method]{}.{}", self.0.resource, method),
             values,
             used,
         )
+        .await
     }
+}
+
+const DROP_KEY: &str = "wasm.resource_drop";
+
+pub(super) fn register_drop(lua: &Lua) -> LuaResult<()> {
+    let drop_resource = task::wrap(
+        lua,
+        OnCancel::Finish,
+        |_, value: LuaAnyUserData| async move {
+            let resource = value.borrow::<LuaWasmResource>()?.clone();
+            resource.drop_explicit().await
+        },
+    )?;
+    lua.set_named_registry_value(DROP_KEY, drop_resource)
 }
 
 impl LuaUserData for LuaWasmResource {
     fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("drop", |_, this, ()| this.drop_explicit());
         methods.add_method("owned", |_, this, ()| Ok(this.0.owned));
         methods.add_method("type", |_, this, ()| Ok(this.0.resource.clone()));
-        methods.add_method("is_alive", |_, this, ()| {
-            Ok(this.0.alive.load(Ordering::Acquire))
-        });
+        methods.add_method("is_alive", |_, this, ()| Ok(this.0.is_alive()));
         methods.add_meta_method(LuaMetaMethod::Index, |lua, this, method: String| {
+            if method == "drop" {
+                return lua.named_registry_value(DROP_KEY);
+            }
             let resource = this.clone();
-            let start = lua.create_function(move |lua, args: LuaMultiValue| {
-                resource.start_method_call(lua, &method, args)
-            })?;
-            wrap_instance_call(lua, start)
+            task::wrap(lua, OnCancel::Finish, move |lua, args| {
+                resource.clone().method_call(lua, method.clone(), args)
+            })
         });
         methods.add_meta_method(LuaMetaMethod::ToString, |_, this, ()| {
-            let state = if this.0.alive.load(Ordering::Acquire) {
+            let state = if this.0.is_alive() {
                 "alive"
             } else {
                 "dropped"
@@ -164,95 +189,43 @@ pub(crate) fn to_rmpv_with_instance_tracking(
     instance: &InstanceLease,
     used: &mut Vec<LuaWasmResource>,
 ) -> LuaResult<RmpvValue> {
-    Ok(match value {
-        LuaValue::Table(table) => {
-            let is_array = table.clone().pairs::<LuaValue, LuaValue>().all(|pair| {
-                pair.map(|(key, _)| matches!(key, LuaValue::Integer(_)))
-                    .unwrap_or(false)
-            });
-            if is_array {
-                RmpvValue::Array(
-                    table
-                        .clone()
-                        .sequence_values::<LuaValue>()
-                        .map(|value| {
-                            value.and_then(|value| {
-                                to_rmpv_with_instance_tracking(lua, &value, instance, used)
-                            })
-                        })
-                        .collect::<LuaResult<_>>()?,
-                )
-            } else {
-                RmpvValue::Map(
-                    table
-                        .clone()
-                        .pairs::<LuaValue, LuaValue>()
-                        .map(|pair| {
-                            let (key, value) = pair?;
-                            Ok((
-                                to_rmpv_with_instance_tracking(lua, &key, instance, used)?,
-                                to_rmpv_with_instance_tracking(lua, &value, instance, used)?,
-                            ))
-                        })
-                        .collect::<LuaResult<_>>()?,
-                )
-            }
+    to_rmpv_with_userdata(lua, value, &mut |userdata| {
+        if !userdata.is::<LuaWasmResource>() {
+            return Ok(None);
         }
-        LuaValue::UserData(userdata) if userdata.is::<LuaWasmResource>() => {
-            let resource = userdata.borrow::<LuaWasmResource>()?.clone();
-            let encoded = resource.encode(instance)?;
-            used.push(resource);
-            encoded
-        }
-        _ => to_rmpv(lua, value)?,
+        let resource = userdata.borrow::<LuaWasmResource>()?.clone();
+        let encoded = resource.encode(instance)?;
+        used.push(resource);
+        Ok(Some(encoded))
     })
 }
 
-pub(crate) fn mark_consumed(resources: &[LuaWasmResource], consumed: &[u64]) {
+pub(super) fn mark_consumed<T>(resources: &[LuaWasmResource], result: &SessionCallResult<T>) {
     for resource in resources {
-        if consumed.contains(&resource.0.id) {
+        if result.was_consumed(resource.0.id) {
             resource.0.alive.store(false, Ordering::Release);
         }
     }
 }
 
-pub(crate) fn from_rmpv_with_instance(
+pub(super) fn from_rmpv_with_instance(
     lua: &Lua,
     value: &RmpvValue,
-    instance: Arc<InstanceLease>,
+    instance: &Arc<InstanceLease>,
 ) -> LuaResult<LuaValue> {
-    Ok(match value {
-        RmpvValue::Array(values) => LuaValue::Table(
-            lua.create_sequence_from(
-                values
-                    .iter()
-                    .map(|value| from_rmpv_with_instance(lua, value, Arc::clone(&instance)))
-                    .collect::<LuaResult<Vec<_>>>()?,
-            )?,
-        ),
-        RmpvValue::Map(values) => {
-            let table = lua.create_table()?;
-            for (key, value) in values {
-                table.set(
-                    from_rmpv_with_instance(lua, key, Arc::clone(&instance))?,
-                    from_rmpv_with_instance(lua, value, Arc::clone(&instance))?,
-                )?;
-            }
-            LuaValue::Table(table)
-        }
-        RmpvValue::Ext(_, _) => match decode_resource_handle(value) {
-            Ok(handle) if !handle.resource.is_empty() => LuaValue::UserData(lua.create_userdata(
-                LuaWasmResource(Arc::new(ResourceState {
-                    instance,
-                    id: handle.id,
-                    owned: handle.owned,
-                    interface: handle.interface,
-                    resource: handle.resource,
-                    alive: AtomicBool::new(true),
-                })),
-            )?),
-            _ => from_rmpv(lua, value)?,
-        },
-        _ => from_rmpv(lua, value)?,
+    from_rmpv_with_ext(lua, value, &|value| {
+        let handle = match decode_resource_handle(value) {
+            Ok(handle) if !handle.resource.is_empty() => handle,
+            _ => return Ok(None),
+        };
+        let resource = LuaWasmResource(Arc::new(ResourceState {
+            instance: Arc::clone(instance),
+            id: handle.id,
+            owned: handle.owned,
+            interface: handle.interface,
+            resource: handle.resource,
+            alive: AtomicBool::new(true),
+        }));
+        Ok(Some(LuaValue::UserData(lua.create_userdata(resource)?)))
     })
 }

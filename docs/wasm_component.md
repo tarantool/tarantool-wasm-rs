@@ -4,26 +4,42 @@ This document describes how the `run` function works (which calls `wasi:cli.run`
 
 ## Running a Module with `run`
 
-1. A Lua script calls `wasm.run(module_uid)` from the `wasm` module (see `src/lua/api.rs`).
+1. A Lua script calls `wasm.run(module_uid)` from the `wasm` module (see `src/lua/calls.rs`).
 2. The `run` function invokes `tt_wasm_run_module`, which creates a separate OS thread and launches a `WasmFiber` within it.
 3. `WasmFiber` sets up a `tokio` runtime and asynchronously instantiates the component using `wasmtime_wasi::p2::bindings::Command`.
 4. Once initialized, it calls `wasi_cli_run().call_run` on the instance, which triggers execution of the WASM module logic.
 5. While the module is running, any tasks that require interaction with Tarantool are forwarded to the TX thread using `tx_push`/`tx_flush`.
 
-`wasm.run` returns a join handle as soon as the worker has published its
-cancellation channel; it does not wait for component execution to finish.
+The Lua fiber yields while the worker prepares the store and reads any
+configured `stdin` file. `wasm.run` returns a join handle once the worker
+publishes its cancellation handle. Cancelling the waiting fiber before
+registration requests cancellation as soon as the worker can process it.
+During startup, workers check for cancellation and shutdown while waiting
+for a named pipe writer, reading its input, or waiting for an output reader.
+Once the guest starts, writes to redirected files retain blocking semantics.
 `wasm.join(handle)` yields in Lua until the worker finishes, then consumes
 the handle and joins the thread.
 
-If Lua calls `wasm.cancel(handle)`, the runtime latches a cancellation flag,
-sends a `Canceled` status, and starts a 2 ms engine epoch ticker while the
-guest task is active. At the next epoch checkpoint this Store traps; the
-`WasmFiber` reports `Canceled` and aborts the task. `wasm.cancel` joins the OS
-worker before returning. Cancellation cannot preempt a blocking host call or
+`wasm.cancel(handle)` records cancellation and requests a Tokio task abort.
+This wakes a task waiting on I/O. To interrupt a CPU-bound guest, the
+runtime immediately advances the engine epoch. If the task is still active,
+a helper thread repeats this every 2 ms in case the first tick coincided with
+a deadline update. At the next epoch checkpoint the cancelled store traps.
+`wasm.cancel` joins the OS
+worker before returning unless another fiber is already waiting on the handle.
+In that case, `wasm.cancel` requests cancellation and returns `true` immediately.
+The original waiter receives the worker result. A second `wasm.join` fails.
+
+Collecting the Lua handle leaves a running command active. The runtime
+removes its registry entry once the worker has finished and the handle has
+been collected or consumed. Keep the handle to retrieve the result or
+cancel the command.
+
+Cancellation cannot preempt a blocking host call or
 native code, and OS scheduling gives no strict wall-clock upper bound. Every
 other Store sharing the Engine rearms its deadline on these ticks. Stores
-created for sessions, interpreters, and stateless calls use the same callback;
-they trap when runtime shutdown begins. The shutdown path continues advancing
+created for sessions, interpreters, and stateless calls use the same callback
+and trap when runtime shutdown begins. The shutdown path continues advancing
 both engine epochs until all active workers exit.
 
 At Tarantool shutdown the runtime rejects new work, interrupts running stores,
@@ -38,19 +54,36 @@ To invoke an exported function, use `wasm.call(module_uid, func, ...)`:
 1. The runtime submits the call to a bounded pool of persistent stateless workers.
 2. The selected worker reuses its OS thread and Tokio runtime, but creates a fresh `Store` and component instance for the call.
 3. The export is located by name, arguments and results are converted to/from MsgPack, and `call_async` is executed.
-4. The worker publishes the result and sets a readiness flag. The Lua fiber checks the flag between yields, so no queued wakeup can interrupt its next wait.
+4. The worker sends the result through a one-shot channel. Lua polls the pending operation between yields so a queued wakeup cannot interrupt the next wait.
 
-The pool is created lazily, uses between 2 and 32 workers according to
-available parallelism, and has a bounded queue of 32 jobs per worker. A nested
-call cannot be dispatched to a worker already present in its active call
-chain. If all eligible queues are full, the call returns an explicit
-backpressure error instead of growing an unbounded queue or deadlocking.
+The first call starts 2 to 32 workers in parallel, depending on available
+parallelism. Each worker has a queue of 32 jobs. Calls skip workers in
+the active call chain. While TX runs a host call for any guest, including
+a Lua callback or a trigger, new stateless calls require an idle worker.
+This also applies to unrelated fibers. A busy worker may be about to start
+another callback, and a child fiber has its own call chain. If no worker
+is eligible, the call fails immediately. At other times, calls can queue
+behind other jobs until all eligible queues are full.
 
-Loaded components are compiled once and cached by canonical path, source
-bytes, and fuel mode. Repeated loads of an unchanged file reuse the compiled
-`Component`; they do not share a `Store`, instance, or guest state unless the
-session or shared-interpreter APIs are used. The cache holds at most 32
-compiled components and evicts the oldest entry when full.
+When the calling fiber is cancelled, the worker skips queued `wasm.call`
+and `wasm.batch` jobs. If a batch is already running, the current guest call
+can finish, but the worker skips the remaining calls. The same rules apply
+with and without file redirection.
+
+A dedicated loader thread reads, compares, and compiles components while
+the calling Lua fiber yields. It handles regular files sequentially. A
+separate thread reads each stream, so a FIFO waiting for a writer does
+not block unrelated loads. The cache matches the canonical path, fuel
+mode, precompiled mode, and exact source bytes. The loader compares
+regular files in chunks so a cache hit avoids allocating another copy
+of the file. Repeated loads reuse the compiled
+`Component`. Stateless calls still get a fresh instance and store.
+The cache holds at most 32 compiled components and evicts the oldest
+entry when full.
+
+Even a regular `wasm.load` that hits the cache yields. Load components
+before starting a transaction that cannot survive a fiber yield.
+
 Each cached component also keeps Wasmtime's `InstancePre`, so linker work is
 performed once at load time and reused by calls, sessions, interpreters, and
 background runs. A persistent Wasmtime compilation cache additionally avoids
@@ -120,8 +153,19 @@ local values = wasm.session_batch(s, {
 wasm.close_session(s)
 ```
 
-A session keeps one component instance and one store alive across calls, allowing in-memory guest state and resources to be reused between invocations.
+A session keeps one component instance and one store alive across calls,
+allowing in-memory guest state and resources to be reused between invocations.
+Cancelling a fiber waiting for `open_session`, `bind`, or a new interpreter
+also interrupts guest initialization at the next epoch checkpoint.
 Calling `wasm.drop(module_uid)` closes all sessions belonging to that module.
+A guest trap ends the session worker and invalidates all its resources.
+Use `wasm.close_session` to release the session handle and open a new session
+to run further calls.
+
+An argument error in `session_batch` leaves the session usable. The worker
+releases resources created for results that Lua will never receive. Each
+destructor gets its own instruction budget. If cleanup itself traps, the
+error includes both failures and the session becomes unusable.
 
 `wasm.bind(module_uid)` uses the same execution model for a regular module. It
 opens a managed session, routes bound exports and resource methods through that
@@ -138,8 +182,11 @@ local m = wasm.load(path, { interpreter = true })
 
 In this mode the runtime keeps one warmed interpreter instance per canonical
 component path. Loading the same path again reuses that instance only when the
-full configuration is identical; a different configuration is rejected. The
-instance is closed after the last module identifier for that path is dropped.
+configuration matches, including the order of IP addresses and ports.
+Aliases serialize calls through the same lock. Reloading a path after the
+last alias is dropped creates a fresh lock even while the old worker exits.
+Dropping the last alias rejects new proxy calls and interrupts any pending
+interpreter recovery before waiting for the old worker to exit.
 All Tarantool clients using that path observe the same guest state, and calls
 are executed sequentially by one worker. A failed `interpreter_exec` or
 `interpreter_call` returns an error without discarding the instance. A WASM
@@ -291,8 +338,8 @@ flowchart TD
         ST -- start --> TR[Tokio runtime & WasmFiber]
         TR -- instantiate --> RI[Command::instantiate_async]
         RI -- run --> RRun[wasi_cli_run.call_run]
-        RRun -->|yield| TX[tx_push to TX thread]
-        TX -->|resume| RRun
+        RRun -->|host call| TX[Dispatch to a Tarantool fiber]
+        TX -->|result| RRun
         RRun --> RDone[return result]
     end
 

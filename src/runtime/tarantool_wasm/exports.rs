@@ -1,36 +1,46 @@
-use wasmtime::component::types::{ComponentFunc, ComponentInstance, ComponentItem};
+use wasmtime::component::types::{ComponentExtern, ComponentFunc, ComponentItem};
 
-use crate::runtime::convert::pretty_type;
+use super::{lifecycle, Engine, HashMap, ModuleExecution, Result};
 
-use super::{ExportInfo, ExportMap};
+type ExportMap = HashMap<String, Vec<(String, ComponentFunc)>>;
 
-pub(super) fn export_info_from_component_func(func: ComponentFunc) -> ExportInfo {
-    let params = func
-        .params()
-        .map(|(name, ty)| (name.to_string(), pretty_type(&ty)))
-        .collect();
-    let results = func.results().map(|ty| pretty_type(&ty)).collect();
-    ExportInfo { params, results }
+/// Keep signatures unformatted until Lua explicitly requests them with wasm.exports.
+pub(crate) fn tt_wasm_export_names(module_uid: &str) -> Result<ExportMap> {
+    lifecycle::ensure_running()?;
+    let execution = ModuleExecution::get(module_uid, None)?;
+    let ty = execution.instance_pre.component().component_type();
+    let engine = execution.instance_pre.engine();
+    let mut out = HashMap::new();
+    collect_exports(engine, String::new(), ty.exports(engine), &mut out);
+    Ok(out)
 }
 
-pub(super) fn collect_exports(
-    engine: &wasmtime::Engine,
-    instance: &ComponentInstance,
-    namespace: &str,
+fn collect_exports<'a>(
+    engine: &Engine,
+    namespace: String,
+    items: impl Iterator<Item = (&'a str, ComponentExtern<'a>)>,
     out: &mut ExportMap,
 ) {
-    for (name, item) in instance.exports(engine) {
+    let mut functions = Vec::new();
+    for (name, item) in items {
         match item.ty {
-            ComponentItem::ComponentFunc(func) => {
-                out.entry(namespace.to_string())
-                    .or_default()
-                    .insert(name.to_string(), export_info_from_component_func(func));
-            }
-            ComponentItem::ComponentInstance(subinst) => {
-                let nested_namespace = format!("{namespace}/{name}");
-                collect_exports(engine, &subinst, &nested_namespace, out);
+            ComponentItem::ComponentFunc(func) => functions.push((name.to_owned(), func)),
+            ComponentItem::ComponentInstance(instance) => {
+                let nested = if namespace.is_empty() {
+                    // Hide the internal setup interface and WASI support at the root.
+                    if name == "exports" || name.starts_with("wasi:") {
+                        continue;
+                    }
+                    name.to_owned()
+                } else {
+                    format!("{namespace}/{name}")
+                };
+                collect_exports(engine, nested, instance.exports(engine), out);
             }
             _ => {}
         }
+    }
+    if !functions.is_empty() {
+        out.insert(namespace, functions);
     }
 }

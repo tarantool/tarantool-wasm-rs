@@ -1,4 +1,12 @@
 pub(crate) mod api;
 mod args;
+mod calls;
+mod component;
 mod config;
+mod interpreter;
+mod pipe;
+mod proxy;
 mod resource;
+mod session;
+mod stats;
+mod task;

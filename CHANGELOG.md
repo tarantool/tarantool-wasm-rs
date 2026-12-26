@@ -1,5 +1,75 @@
 # Changelog
 
+## Unreleased
+
+### Compatibility
+
+`wasm.load` yields even on cache hits. Load components before starting a
+transaction that cannot survive a yield. On macOS, `wasm.load` now
+rejects component file paths ending in `/` or `/.`.
+
+Calls reject integers outside the declared WIT range. Session calls now
+reject unexpected payloads for unit variants. Pass `{none = true}` for a
+case named `none`. Lua receives integers of magnitude `2^53` or greater
+as LuaJIT cdata, even inside tables.
+
+During host calls on the TX thread, `wasm.call` and `wasm.batch` fail
+immediately in any fiber if all workers are busy.
+
+If another fiber is waiting in `wasm.join`, `wasm.cancel` returns `true`
+immediately and leaves the result to that fiber.
+
+### Fixes
+
+Concurrent loads with `interpreter = true` respect request order and
+share one instance per canonical path. Equivalent IPv6 spellings in
+`allowed_ips` now match across loads.
+
+`wasm.drop` no longer leaks sessions opened concurrently or hangs when
+another fiber calls a saved interpreter proxy. Dropping the last handle
+interrupts interpreter recovery.
+
+Concurrent session and interpreter starts return results to the right
+fiber. Lua callbacks reject waits that could deadlock.
+
+On argument errors, `wasm.session_batch` consumes only resources already
+transferred to the guest. Each resource destructor gets its own
+instruction budget.
+
+Interpreter recovery invalidates old resource handles. After a session
+closes or traps, `is_alive()` and `drop()` return `false` for its
+resources.
+
+Cancelling a fiber skips queued `wasm.call` jobs and remaining
+`wasm.batch` items. Cancellation also interrupts session and interpreter
+initialization.
+
+`wasm.run` and `wasm.pipe.spawn` yield during startup. Cancelling the
+waiting fiber requests cancellation of the command.
+`wasm.stats().current.runs` stops counting detached commands when they
+finish.
+
+Writes to guest stdin now report a closed pipe after the guest exits.
+`read_any` can drain one stream while another fiber reads the other.
+Named pipes no longer block unrelated component loads.
+
+`wasm.call` and `wasm.bind` resolve nested exports such as
+`outer/inner::get`. `wasm.exports` and `wasm.bind` now expose interfaces
+such as `wasimath`.
+
+### Performance
+
+Wasmtime engines initialize on demand. Stateless workers start in
+parallel.
+
+Repeated loads reuse the cache comparison buffer and default settings.
+On Linux, the loader avoids a redundant open for symlinks. `wasm.bind`
+skips formatting export signatures.
+
+`wasm.drop` uses less memory when closing sessions and skips task
+allocation when no workers need to stop. Uncontended pipe operations
+avoid allocating fiber channels.
+
 ## 0.2.0
 
 ### Compatibility

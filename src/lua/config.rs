@@ -72,6 +72,19 @@ fn required_string(value: LuaValue, field: &str) -> LuaResult<String> {
 pub(super) fn parse_config_table(tbl: Option<LuaTable>) -> LuaResult<WasmConfig> {
     let mut cfg = WasmConfig::default();
     if let Some(t) = tbl {
+        if t.metatable().is_none() {
+            let mut fields = t.pairs::<LuaValue, LuaValue>();
+            match fields.next().transpose()? {
+                None => return Ok(cfg),
+                Some((LuaValue::String(name), LuaValue::Boolean(value)))
+                    if name == "interpreter" && fields.next().is_none() =>
+                {
+                    cfg.interpreter = value;
+                    return Ok(cfg);
+                }
+                _ => {}
+            }
+        }
         if let Some(value) = optional_bool(&t, "inherit_env")? {
             cfg.inherit_env = value;
         }
@@ -116,15 +129,22 @@ pub(super) fn parse_config_table(tbl: Option<LuaTable>) -> LuaResult<WasmConfig>
             cfg.allow_udp = value;
         }
         if let Some(ip_tbl) = optional_table(&t, "allowed_ips")? {
+            let mut ips = Vec::new();
             for value in ip_tbl.sequence_values::<LuaValue>() {
-                let ip = required_string(value?, "allowed_ips entry")?;
-                ip.parse::<IpAddr>().map_err(|err| {
+                let value = value?;
+                let LuaValue::String(ip) = value else {
+                    return Err(invalid_type("allowed_ips entry", "string", &value));
+                };
+                let ip = ip.to_str()?;
+                let ip = ip.parse::<IpAddr>().map_err(|err| {
                     LuaError::runtime(format!("invalid IP address `{ip}`: {err}"))
                 })?;
-                cfg.allowed_ips.push(ip);
+                ips.push(ip);
             }
+            cfg.allowed_ips = ips.into();
         }
         if let Some(port_tbl) = optional_table(&t, "allowed_ports")? {
+            let mut ports = Vec::new();
             for value in port_tbl.sequence_values::<LuaValue>() {
                 let port = unsigned_integer(value?, "allowed_ports entry")?;
                 let port = u16::try_from(port).map_err(|_| {
@@ -132,8 +152,9 @@ pub(super) fn parse_config_table(tbl: Option<LuaTable>) -> LuaResult<WasmConfig>
                         "invalid `allowed_ports entry`: port {port} is out of range"
                     ))
                 })?;
-                cfg.allowed_ports.push(port);
+                ports.push(port);
             }
+            cfg.allowed_ports = ports.into();
         }
         if let Some(po_tbl) = optional_table(&t, "preopened_dirs")? {
             for entry in po_tbl.sequence_values::<LuaValue>() {

@@ -1,21 +1,22 @@
+mod dispatch;
+
+use dispatch::{Dispatcher, WorkerState, QUEUE_CAPACITY};
 use std::{
     any::Any,
     cell::RefCell,
     mem::MaybeUninit,
     panic::{catch_unwind, AssertUnwindSafe},
     ptr,
-    sync::atomic::AtomicUsize,
 };
 
 use tokio::runtime::Runtime;
 
 use crate::runtime::signal_stack::install_signal_stack;
 
-use super::{registry::LoadedModule, *};
+use super::*;
 
 const MIN_STATELESS_WORKERS: usize = 2;
 const MAX_STATELESS_WORKERS: usize = 32;
-pub(super) const STATELESS_WORKER_QUEUE_CAPACITY: usize = 32;
 
 struct TarantoolSignalStack(libc::stack_t);
 
@@ -33,59 +34,24 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
-pub(super) struct StatelessExecution {
-    engine: Engine,
-    component: Component,
-    instance_pre: InstancePre<SyncWasmStates>,
-    config: WasmConfig,
-    fuel: bool,
-    export_cache: Arc<ExportCache>,
-}
-
-impl StatelessExecution {
-    pub(super) fn new(loaded: LoadedModule) -> Self {
-        let engine = if loaded.fuel {
-            runtime_state.fuel_engine.clone()
-        } else {
-            runtime_state.engine.clone()
-        };
-        Self {
-            engine,
-            component: loaded.component,
-            instance_pre: loaded.instance_pre,
-            config: loaded.config,
-            fuel: loaded.fuel,
-            export_cache: loaded.export_cache,
-        }
-    }
-}
-
 enum StatelessCommand {
     Call {
-        execution: StatelessExecution,
+        execution: ModuleExecution,
         job: CallJob,
         result_tx: WorkerResultSender<RmpvValue>,
         submitted_at: std::time::Instant,
     },
     Batch {
-        execution: StatelessExecution,
+        execution: ModuleExecution,
         jobs: Vec<CallJob>,
         result_tx: WorkerResultSender<Vec<RmpvValue>>,
         submitted_at: std::time::Instant,
     },
 }
 
-struct PoolWorker {
-    thread_id: ThreadId,
-    command_tx: Mutex<Option<std_mpsc::SyncSender<StatelessCommand>>>,
-    online: Arc<AtomicBool>,
-    join_handle: Mutex<Option<JoinHandle<Result<()>>>>,
-}
-
 pub(super) struct StatelessWorkerPool {
-    workers: Vec<PoolWorker>,
-    next_worker: AtomicUsize,
-    accepting: Arc<AtomicBool>,
+    dispatcher: Dispatcher<StatelessCommand>,
+    handles: Vec<JoinHandle<Result<()>>>,
 }
 
 impl StatelessWorkerPool {
@@ -94,21 +60,22 @@ impl StatelessWorkerPool {
             .map(usize::from)
             .unwrap_or(MIN_STATELESS_WORKERS)
             .clamp(MIN_STATELESS_WORKERS, MAX_STATELESS_WORKERS);
-        let mut workers = Vec::with_capacity(worker_count);
-        let accepting = Arc::new(AtomicBool::new(true));
+        let mut dispatcher = Dispatcher::new(worker_count);
+        let mut handles = Vec::with_capacity(worker_count);
+        let mut pending = Vec::with_capacity(worker_count);
 
         for index in 0..worker_count {
-            let (command_tx, command_rx) = std_mpsc::sync_channel(STATELESS_WORKER_QUEUE_CAPACITY);
+            let (command_tx, command_rx) = std_mpsc::sync_channel(QUEUE_CAPACITY);
             let (ready_tx, ready_rx) = std_mpsc::sync_channel(1);
-            let online = Arc::new(AtomicBool::new(true));
-            let worker_online = Arc::clone(&online);
-            let worker_accepting = Arc::clone(&accepting);
+            let state = Arc::new(WorkerState::new());
+            let worker = Arc::clone(&state);
+            let worker_accepting = Arc::clone(&dispatcher.accepting);
             let name = format!("wasm-executor-{index}");
             let join_handle = match spawn_tt_thread(name.clone(), move || {
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    run_worker(command_rx, ready_tx, worker_accepting)
+                    run_worker(command_rx, ready_tx, worker_accepting, &worker)
                 }));
-                worker_online.store(false, Ordering::Release);
+                worker.online.store(false, Ordering::Release);
                 result.unwrap_or_else(|panic| {
                     Err(anyhow!(
                         "stateless WASM worker panicked: {}",
@@ -118,60 +85,48 @@ impl StatelessWorkerPool {
             }) {
                 Ok(join_handle) => join_handle,
                 Err(err) => {
-                    stop_started_workers(&workers);
+                    stop_started_workers(&mut dispatcher, handles);
                     return Err(err).with_context(|| {
                         format!("failed to start stateless WASM worker `{name}`")
                     });
                 }
             };
 
-            let thread_id = match ready_rx.recv() {
-                Ok(Ok(thread_id)) => thread_id,
-                Ok(Err(message)) => {
-                    drop(command_tx);
-                    let _ = join_handle.join();
-                    stop_started_workers(&workers);
-                    return Err(anyhow!(message));
-                }
-                Err(_) => {
-                    drop(command_tx);
-                    let joined = join_handle.join();
-                    stop_started_workers(&workers);
-                    return Err(match joined {
-                        Ok(Err(err)) => err,
-                        Ok(Ok(())) => {
-                            anyhow!("stateless WASM worker `{name}` stopped during startup")
-                        }
-                        Err(panic) => anyhow!(
-                            "stateless WASM worker `{name}` panicked during startup: {}",
-                            panic_message(panic.as_ref())
-                        ),
-                    });
-                }
-            };
-            workers.push(PoolWorker {
-                thread_id,
-                command_tx: Mutex::new(Some(command_tx)),
-                online,
-                join_handle: Mutex::new(Some(join_handle)),
-            });
+            dispatcher.register(join_handle.thread().id(), command_tx, state);
+            handles.push(join_handle);
+            pending.push(ready_rx);
+        }
+        // Prepare the cords and runtimes concurrently. Nothing can submit
+        // work until every worker has reported successful initialization.
+        for (index, ready) in pending.into_iter().enumerate() {
+            if ready.recv().is_err() {
+                let failed = handles.swap_remove(index);
+                stop_started_workers(&mut dispatcher, handles);
+                return Err(match failed.join() {
+                    Ok(Err(err)) => err,
+                    Ok(Ok(())) => anyhow!("stateless WASM worker {index} stopped during startup"),
+                    Err(panic) => anyhow!(
+                        "stateless WASM worker {index} panicked during startup: {}",
+                        panic_message(panic.as_ref())
+                    ),
+                });
+            }
         }
 
         Ok(Self {
-            workers,
-            next_worker: AtomicUsize::new(0),
-            accepting,
+            dispatcher,
+            handles,
         })
     }
 
     pub(super) fn submit_call(
-        &self,
-        execution: StatelessExecution,
+        &mut self,
+        execution: ModuleExecution,
         job: CallJob,
         result_tx: WorkerResultSender<RmpvValue>,
     ) -> Result<()> {
         let call_chain = job.call_chain.clone();
-        self.submit(
+        self.dispatcher.submit(
             &call_chain,
             StatelessCommand::Call {
                 execution,
@@ -183,17 +138,15 @@ impl StatelessWorkerPool {
     }
 
     pub(super) fn submit_batch(
-        &self,
-        execution: StatelessExecution,
+        &mut self,
+        execution: ModuleExecution,
         jobs: Vec<CallJob>,
+        call_chain: &[ThreadId],
         result_tx: WorkerResultSender<Vec<RmpvValue>>,
     ) -> Result<()> {
-        let call_chain = jobs
-            .first()
-            .map(|job| job.call_chain.clone())
-            .unwrap_or_default();
-        self.submit(
-            &call_chain,
+        // An empty batch still has a caller and must skip that worker.
+        self.dispatcher.submit(
+            call_chain,
             StatelessCommand::Batch {
                 execution,
                 jobs,
@@ -203,79 +156,22 @@ impl StatelessWorkerPool {
         )
     }
 
-    fn submit(&self, call_chain: &CallChain, command: StatelessCommand) -> Result<()> {
-        if !self.accepting.load(Ordering::Acquire) {
-            return Err(anyhow!("stateless WASM worker pool is stopping"));
-        }
-
-        let worker_count = self.workers.len();
-        let start = self.next_worker.fetch_add(1, Ordering::Relaxed) % worker_count;
-        let mut command = Some(command);
-        let mut eligible = 0;
-        let mut saturated = 0;
-
-        for offset in 0..worker_count {
-            let worker = &self.workers[(start + offset) % worker_count];
-            if call_chain.contains(&worker.thread_id) {
-                continue;
-            }
-            eligible += 1;
-            if !worker.online.load(Ordering::Acquire) {
-                continue;
-            }
-
-            let command_tx = worker.command_tx.lock().unwrap();
-            let Some(command_tx) = command_tx.as_ref() else {
-                continue;
-            };
-            match command_tx.try_send(command.take().unwrap()) {
-                Ok(()) => return Ok(()),
-                Err(std_mpsc::TrySendError::Full(returned)) => {
-                    command = Some(returned);
-                    saturated += 1;
-                }
-                Err(std_mpsc::TrySendError::Disconnected(returned)) => {
-                    worker.online.store(false, Ordering::Release);
-                    command = Some(returned);
-                }
-            }
-        }
-
-        if eligible == 0 {
-            return Err(anyhow!(
-                "no stateless WASM worker is available outside the active call chain (pool size {worker_count})"
-            ));
-        }
-        if saturated != 0 {
-            return Err(anyhow!(
-                "stateless WASM worker pool is saturated ({worker_count} workers, queue capacity {} per worker)",
-                STATELESS_WORKER_QUEUE_CAPACITY
-            ));
-        }
-        Err(anyhow!("stateless WASM worker pool has no live workers"))
+    pub(super) fn shutdown(&mut self) {
+        self.dispatcher.shutdown();
     }
 
-    pub(super) fn shutdown(&self) {
-        self.accepting.store(false, Ordering::Release);
-        for worker in &self.workers {
-            worker.command_tx.lock().unwrap().take();
-        }
-    }
-
-    pub(super) fn join(&self, errors: &mut Vec<String>) {
-        for worker in &self.workers {
-            let Some(join_handle) = worker.join_handle.lock().unwrap().take() else {
-                continue;
-            };
+    pub(super) fn join(self, errors: &mut Vec<String>) {
+        for join_handle in self.handles {
+            let thread_id = join_handle.thread().id();
             match join_handle.join() {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => errors.push(format!(
                     "stateless WASM worker {:?} failed: {err}",
-                    worker.thread_id
+                    thread_id
                 )),
                 Err(panic) => errors.push(format!(
                     "stateless WASM worker {:?} panicked: {}",
-                    worker.thread_id,
+                    thread_id,
                     panic_message(panic.as_ref())
                 )),
             }
@@ -285,21 +181,16 @@ impl StatelessWorkerPool {
 
 fn run_worker(
     command_rx: std_mpsc::Receiver<StatelessCommand>,
-    ready_tx: std_mpsc::SyncSender<std::result::Result<ThreadId, String>>,
+    ready_tx: std_mpsc::SyncSender<()>,
     accepting: Arc<AtomicBool>,
+    state: &WorkerState,
 ) -> Result<()> {
     prepare_tarantool_worker_thread()?;
 
-    let mut runtime = match build_worker_runtime() {
-        Ok(runtime) => runtime,
-        Err(err) => {
-            let message = format!("failed to initialize stateless WASM worker runtime: {err:#}");
-            let _ = ready_tx.send(Err(message.clone()));
-            return Err(anyhow!(message));
-        }
-    };
+    let mut runtime =
+        build_worker_runtime().context("failed to initialize stateless WASM worker runtime")?;
     ready_tx
-        .send(Ok(thread::current().id()))
+        .send(())
         .map_err(|_| anyhow!("stateless WASM worker startup receiver was dropped"))?;
     let mut scratch = CallScratch::default();
 
@@ -317,8 +208,11 @@ fn run_worker(
             } => {
                 metrics::observe_worker_start(submitted_at.elapsed());
                 let (result, panicked) = catch_job_panic(|| {
-                    execute_stateless_call(&runtime, execution, job, &mut scratch)
+                    runtime.block_on(
+                        execution.execute_stateless(&job, &mut scratch, &|| result_tx.is_closed()),
+                    )
                 });
+                state.complete();
                 let _ = result_tx.send(result);
                 panicked
             }
@@ -330,8 +224,20 @@ fn run_worker(
             } => {
                 metrics::observe_worker_start(submitted_at.elapsed());
                 let (result, panicked) = catch_job_panic(|| {
-                    execute_stateless_batch(&runtime, execution, jobs, &mut scratch)
+                    runtime.block_on(async {
+                        let cancelled = || result_tx.is_closed();
+                        let mut results = Vec::with_capacity(jobs.len());
+                        for job in jobs {
+                            results.push(
+                                execution
+                                    .execute_stateless(&job, &mut scratch, &cancelled)
+                                    .await?,
+                            );
+                        }
+                        Ok(results)
+                    })
                 });
+                state.complete();
                 let _ = result_tx.send(result);
                 panicked
             }
@@ -384,14 +290,13 @@ fn reject_queued_command(command: StatelessCommand) {
     }
 }
 
-fn stop_started_workers(workers: &[PoolWorker]) {
-    for worker in workers {
-        worker.command_tx.lock().unwrap().take();
-    }
-    for worker in workers {
-        if let Some(join_handle) = worker.join_handle.lock().unwrap().take() {
-            let _ = join_handle.join();
-        }
+fn stop_started_workers(
+    dispatcher: &mut Dispatcher<StatelessCommand>,
+    handles: Vec<JoinHandle<Result<()>>>,
+) {
+    dispatcher.shutdown();
+    for handle in handles {
+        let _ = handle.join();
     }
 }
 
@@ -404,68 +309,6 @@ fn build_worker_runtime() -> Result<Runtime> {
         .context("failed to build stateless WASM worker runtime");
     metrics::observe_runtime_setup(started.elapsed());
     runtime
-}
-
-fn execute_stateless_call(
-    runtime: &Runtime,
-    execution: StatelessExecution,
-    job: CallJob,
-    scratch: &mut CallScratch,
-) -> Result<RmpvValue> {
-    let StatelessExecution {
-        engine,
-        component,
-        instance_pre,
-        config,
-        fuel,
-        export_cache,
-    } = execution;
-    runtime.block_on(async move {
-        let mut store = init_store(&engine, &config, fuel)?;
-        execute_call_job(
-            &mut store,
-            &instance_pre,
-            &component,
-            export_cache.as_ref(),
-            &job,
-            scratch,
-        )
-        .await
-    })
-}
-
-fn execute_stateless_batch(
-    runtime: &Runtime,
-    execution: StatelessExecution,
-    jobs: Vec<CallJob>,
-    scratch: &mut CallScratch,
-) -> Result<Vec<RmpvValue>> {
-    let StatelessExecution {
-        engine,
-        component,
-        instance_pre,
-        config,
-        fuel,
-        export_cache,
-    } = execution;
-    runtime.block_on(async move {
-        let mut results = Vec::with_capacity(jobs.len());
-        for job in jobs {
-            let mut store = init_store(&engine, &config, fuel)?;
-            results.push(
-                execute_call_job(
-                    &mut store,
-                    &instance_pre,
-                    &component,
-                    export_cache.as_ref(),
-                    &job,
-                    scratch,
-                )
-                .await?,
-            );
-        }
-        Ok(results)
-    })
 }
 
 fn catch_job_panic<T>(f: impl FnOnce() -> Result<T>) -> (Result<T>, bool) {

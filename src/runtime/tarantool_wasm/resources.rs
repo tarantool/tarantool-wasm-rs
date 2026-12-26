@@ -15,9 +15,23 @@ pub(crate) struct ResourceHandle {
     pub(crate) resource: String,
 }
 
-pub(crate) struct SessionCallResult {
-    pub(crate) value: RmpvValue,
-    pub(crate) consumed: Vec<u64>,
+pub(crate) struct SessionCallResult<T = RmpvValue> {
+    pub(crate) value: Result<T>,
+    consumed: Vec<u64>,
+}
+
+pub(super) type SessionBatchResult = SessionCallResult<Vec<RmpvValue>>;
+
+impl<T> SessionCallResult<T> {
+    pub(super) fn new(value: Result<T>, mut consumed: Vec<u64>) -> Self {
+        // Sort on the worker so TX can check ownership without scanning the batch per handle.
+        consumed.sort_unstable();
+        Self { value, consumed }
+    }
+
+    pub(crate) fn was_consumed(&self, id: u64) -> bool {
+        self.consumed.binary_search(&id).is_ok()
+    }
 }
 
 #[derive(Clone)]
@@ -28,6 +42,7 @@ struct ResourceDescriptor {
 }
 
 pub(super) struct SessionResources {
+    fuel: Option<u64>,
     next_id: u64,
     values: HashMap<u64, ResourceAny>,
     descriptors: Vec<ResourceDescriptor>,
@@ -35,21 +50,13 @@ pub(super) struct SessionResources {
 
 impl SessionResources {
     pub(super) fn new(
-        engine: &Engine,
-        component: &Component,
-        instance: &Instance,
-        store: &mut Store<SyncWasmStates>,
-    ) -> Self {
-        Self::new_with_next_id(engine, component, instance, store, 1)
-    }
-
-    pub(super) fn new_with_next_id(
-        engine: &Engine,
-        component: &Component,
+        execution: &ModuleExecution,
         instance: &Instance,
         store: &mut Store<SyncWasmStates>,
         next_id: u64,
     ) -> Self {
+        let engine = execution.instance_pre.engine();
+        let component = execution.instance_pre.component();
         let mut descriptors = Vec::new();
         let component_ty = component.component_type();
         let mut discovery = ResourceDiscovery {
@@ -64,6 +71,7 @@ impl SessionResources {
             discovery.collect_item(item.ty, index, None, name);
         }
         Self {
+            fuel: execution.fuel,
             next_id,
             values: HashMap::new(),
             descriptors,
@@ -81,25 +89,26 @@ impl SessionResources {
         consumed: &mut Vec<(u64, ResourceAny)>,
     ) -> Result<Val> {
         let handle = decode_resource_handle(value)?;
-        let resource = match expected {
-            Type::Own(_) => {
-                let resource = self
-                    .values
-                    .remove(&handle.id)
-                    .ok_or_else(|| anyhow!("resource #{} is no longer available", handle.id))?;
-                consumed.push((handle.id, resource));
-                resource
-            }
-            Type::Borrow(_) => *self
-                .values
-                .get(&handle.id)
-                .ok_or_else(|| anyhow!("resource #{} is no longer available", handle.id))?,
-            _ => unreachable!(),
+        let (Type::Own(ty) | Type::Borrow(ty)) = expected else {
+            unreachable!()
         };
+        let std::collections::hash_map::Entry::Occupied(entry) = self.values.entry(handle.id)
+        else {
+            return Err(anyhow!("resource #{} is no longer available", handle.id));
+        };
+        // Reject mismatched types before taking ownership. Wasmtime's
+        // validation would run after argument rollback is no longer possible.
+        let resource = *entry.get();
+        if resource.ty() != *ty {
+            return Err(anyhow!("resource #{} has the wrong WIT type", handle.id));
+        }
+        if matches!(expected, Type::Own(_)) {
+            consumed.push(entry.remove_entry());
+        }
         Ok(Val::Resource(resource))
     }
 
-    fn lift(&mut self, resource: ResourceAny) -> RmpvValue {
+    pub(super) fn lift(&mut self, resource: ResourceAny) -> RmpvValue {
         let id = self.next_id;
         self.next_id += 1;
         let descriptor = self
@@ -120,33 +129,52 @@ impl SessionResources {
 
     pub(super) async fn drop_resource(
         &mut self,
-        store: &mut Store<SyncWasmStates>,
+        store: &mut Store<impl Send>,
         id: u64,
-    ) -> Result<()> {
-        let resource = self
-            .values
-            .remove(&id)
-            .ok_or_else(|| anyhow!("resource #{id} is no longer available"))?;
-        resource
-            .resource_drop_async(store)
-            .await
-            .map_err(Into::into)
+    ) -> Result<bool> {
+        // A previously queued call may have consumed this ID before Lua
+        // received its result and marked the handle as transferred.
+        let Some(resource) = self.values.remove(&id) else {
+            return Ok(false);
+        };
+        drop_resources(store, self.fuel, [resource]).await?;
+        Ok(true)
     }
 
-    pub(super) async fn drop_all(&mut self, store: &mut Store<SyncWasmStates>) -> Result<()> {
+    pub(super) async fn discard_outputs(
+        &mut self,
+        store: &mut Store<impl Send>,
+        first: u64,
+    ) -> Result<()> {
+        // The worker runs the batch exclusively. Only its new handles are unreachable.
+        let outputs = (first..self.next_id).filter_map(|id| self.values.remove(&id));
+        drop_resources(store, self.fuel, outputs).await
+    }
+
+    pub(super) async fn drop_all(&mut self, store: &mut Store<impl Send>) -> Result<()> {
         let resources = self.values.drain().map(|(_, resource)| resource);
-        let mut first_error = None;
-        for resource in resources {
-            if let Err(err) = resource.resource_drop_async(&mut *store).await {
-                if first_error.is_none() {
-                    first_error = Some(err);
-                }
-            }
+        drop_resources(store, self.fuel, resources).await
+    }
+}
+
+async fn drop_resources(
+    store: &mut Store<impl Send>,
+    fuel: Option<u64>,
+    resources: impl IntoIterator<Item = ResourceAny>,
+) -> Result<()> {
+    let mut first_error = None;
+    for resource in resources {
+        // Each destructor is a guest call with its own instruction budget.
+        if let Some(limit) = fuel {
+            store.set_fuel(limit)?;
         }
-        match first_error {
-            Some(err) => Err(err.into()),
-            None => Ok(()),
+        if let Err(err) = resource.resource_drop_async(&mut *store).await {
+            first_error.get_or_insert(err);
         }
+    }
+    match first_error {
+        Some(err) => Err(err.into()),
+        None => Ok(()),
     }
 }
 
@@ -200,26 +228,7 @@ impl ResourceDiscovery<'_> {
     ) {
         for (name, item) in instance_ty.exports(self.engine) {
             let index = self.component.get_export_index(Some(&parent), name);
-            match item.ty {
-                ComponentItem::Resource(_) => {
-                    if let Some(ty) =
-                        index.and_then(|index| self.instance.get_resource(&mut *self.store, index))
-                    {
-                        self.out.push(ResourceDescriptor {
-                            ty,
-                            interface: Some(namespace.to_string()),
-                            name: name.to_string(),
-                        });
-                    }
-                }
-                ComponentItem::ComponentInstance(nested) => {
-                    let Some(parent) = index else {
-                        continue;
-                    };
-                    self.collect_instance(&nested, parent, &format!("{namespace}/{name}"));
-                }
-                _ => {}
-            }
+            self.collect_item(item.ty, index, Some(namespace), name);
         }
     }
 }
@@ -230,212 +239,11 @@ pub(super) fn to_session_val(
     resources: &mut SessionResources,
     consumed: &mut Vec<(u64, ResourceAny)>,
 ) -> Result<Val> {
-    Ok(match ty {
-        Type::Own(_) | Type::Borrow(_) => resources.lower(ty, value, consumed)?,
-        Type::List(list) => Val::List(
-            value
-                .as_array()
-                .ok_or_else(|| anyhow!("expected array for list"))?
-                .iter()
-                .map(|value| to_session_val(&list.ty(), value, resources, consumed))
-                .collect::<Result<_>>()?,
-        ),
-        Type::Map(map) => Val::Map(
-            value
-                .as_map()
-                .ok_or_else(|| anyhow!("expected map"))?
-                .iter()
-                .map(|(key, value)| {
-                    Ok((
-                        to_session_val(&map.key(), key, resources, consumed)?,
-                        to_session_val(&map.value(), value, resources, consumed)?,
-                    ))
-                })
-                .collect::<Result<_>>()?,
-        ),
-        Type::Option(option) => match value {
-            RmpvValue::Nil => Val::Option(None),
-            value => Val::Option(Some(Box::new(to_session_val(
-                &option.ty(),
-                value,
-                resources,
-                consumed,
-            )?))),
-        },
-        Type::Tuple(tuple) => {
-            let values = value
-                .as_array()
-                .ok_or_else(|| anyhow!("expected array for tuple"))?;
-            let types = tuple.types().collect::<Vec<_>>();
-            if values.len() != types.len() {
-                return Err(anyhow!(
-                    "tuple length mismatch: expected {}, got {}",
-                    types.len(),
-                    values.len()
-                ));
-            }
-            Val::Tuple(
-                values
-                    .iter()
-                    .zip(types)
-                    .map(|(value, ty)| to_session_val(&ty, value, resources, consumed))
-                    .collect::<Result<_>>()?,
-            )
-        }
-        Type::Record(record) => {
-            let values = value
-                .as_map()
-                .ok_or_else(|| anyhow!("expected map for record"))?;
-            let values = values
-                .iter()
-                .filter_map(|(key, value)| key.as_str().map(|key| (key, value)))
-                .collect::<HashMap<_, _>>();
-            let mut fields = Vec::new();
-            for field in record.fields() {
-                let value = match values.get(field.name) {
-                    Some(value) => *value,
-                    None if matches!(field.ty, Type::Option(_)) => &RmpvValue::Nil,
-                    None => return Err(anyhow!("missing field `{}` in record", field.name)),
-                };
-                fields.push((
-                    field.name.to_string(),
-                    to_session_val(&field.ty, value, resources, consumed)?,
-                ));
-            }
-            Val::Record(fields)
-        }
-        Type::Variant(variant) => {
-            let values = value
-                .as_map()
-                .ok_or_else(|| anyhow!("expected map for variant"))?;
-            if values.len() != 1 {
-                return Err(anyhow!("expected exactly one key in variant"));
-            }
-            let (name, value) = &values[0];
-            let name = name
-                .as_str()
-                .ok_or_else(|| anyhow!("variant key must be string"))?;
-            let case = variant
-                .cases()
-                .find(|case| case.name == name)
-                .ok_or_else(|| anyhow!("unknown variant case: {name}"))?;
-            let payload = case
-                .ty
-                .map(|ty| to_session_val(&ty, value, resources, consumed).map(Box::new))
-                .transpose()?;
-            Val::Variant(name.to_string(), payload)
-        }
-        Type::Result(result) => {
-            let values = value
-                .as_array()
-                .ok_or_else(|| anyhow!("expected [ok, value] for result"))?;
-            if values.len() != 2 {
-                return Err(anyhow!("expected [ok, value] for result"));
-            }
-            let ok = values[0]
-                .as_bool()
-                .ok_or_else(|| anyhow!("result status must be boolean"))?;
-            let ty = if ok { result.ok() } else { result.err() };
-            let payload = ty
-                .map(|ty| {
-                    to_session_val(&ty, &values[1], resources, consumed)
-                        .map(Box::new)
-                        .map(Some)
-                })
-                .unwrap_or(Ok(None))?;
-            Val::Result(if ok { Ok(payload) } else { Err(payload) })
-        }
-        _ => crate::runtime::convert::to_component_val(ty, value)?,
-    })
-}
-
-pub(super) fn from_session_val(
-    ty: &Type,
-    value: &Val,
-    resources: &mut SessionResources,
-) -> Result<RmpvValue> {
-    Ok(match (ty, value) {
-        (Type::Own(_), Val::Resource(resource)) | (Type::Borrow(_), Val::Resource(resource)) => {
-            resources.lift(*resource)
-        }
-        (Type::List(list), Val::List(values)) => RmpvValue::Array(
-            values
-                .iter()
-                .map(|value| from_session_val(&list.ty(), value, resources))
-                .collect::<Result<_>>()?,
-        ),
-        (Type::Map(map), Val::Map(values)) => RmpvValue::Map(
-            values
-                .iter()
-                .map(|(key, value)| {
-                    Ok((
-                        from_session_val(&map.key(), key, resources)?,
-                        from_session_val(&map.value(), value, resources)?,
-                    ))
-                })
-                .collect::<Result<_>>()?,
-        ),
-        (Type::Option(_), Val::Option(None)) => RmpvValue::Nil,
-        (Type::Option(option), Val::Option(Some(value))) => {
-            from_session_val(&option.ty(), value, resources)?
-        }
-        (Type::Tuple(tuple), Val::Tuple(values)) => {
-            let types = tuple.types().collect::<Vec<_>>();
-            if values.len() != types.len() {
-                return Err(anyhow!("component returned tuple with invalid length"));
-            }
-            RmpvValue::Array(
-                values
-                    .iter()
-                    .zip(types)
-                    .map(|(value, ty)| from_session_val(&ty, value, resources))
-                    .collect::<Result<_>>()?,
-            )
-        }
-        (Type::Record(record), Val::Record(values)) => {
-            let types = record.fields().collect::<Vec<_>>();
-            if values.len() != types.len() {
-                return Err(anyhow!("component returned record with invalid length"));
-            }
-            RmpvValue::Map(
-                values
-                    .iter()
-                    .zip(types)
-                    .map(|((name, value), field)| {
-                        Ok((
-                            RmpvValue::String(name.clone().into()),
-                            from_session_val(&field.ty, value, resources)?,
-                        ))
-                    })
-                    .collect::<Result<_>>()?,
-            )
-        }
-        (Type::Variant(variant), Val::Variant(name, value)) => {
-            let case = variant
-                .cases()
-                .find(|case| case.name == name)
-                .ok_or_else(|| anyhow!("component returned unknown variant case `{name}`"))?;
-            let value = match (&case.ty, value) {
-                (Some(ty), Some(value)) => from_session_val(ty, value, resources)?,
-                (None, None) => RmpvValue::Nil,
-                _ => return Err(anyhow!("component returned invalid variant payload")),
-            };
-            RmpvValue::Map(vec![(RmpvValue::String(name.clone().into()), value)])
-        }
-        (Type::Result(result), Val::Result(value)) => {
-            let (ok, ty, value) = match value {
-                Ok(value) => (true, result.ok(), value),
-                Err(value) => (false, result.err(), value),
-            };
-            let payload = match (ty, value) {
-                (Some(ty), Some(value)) => from_session_val(&ty, value, resources)?,
-                (None, None) => RmpvValue::Nil,
-                _ => return Err(anyhow!("component returned invalid result payload")),
-            };
-            RmpvValue::Array(vec![RmpvValue::Boolean(ok), payload])
-        }
-        _ => crate::runtime::convert::val_to_rmpv(value)?,
-    })
+    crate::runtime::convert::to_component_val_with(
+        ty,
+        value,
+        Some(&mut |ty, value| resources.lower(ty, value, consumed)),
+    )
 }
 
 fn encode_resource_handle(
@@ -488,4 +296,125 @@ pub(crate) fn decode_resource_handle(value: &RmpvValue) -> Result<ResourceHandle
         interface: (!interface.is_empty()).then(|| interface.to_string()),
         resource: resource.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasmtime::component::Resource;
+
+    #[test]
+    fn failed_calls_report_consumed_ids_in_any_argument_order() {
+        let result = SessionBatchResult::new(Err(anyhow!("trap")), vec![7, 1, 5, 3]);
+        for id in 0..=8 {
+            assert_eq!(result.was_consumed(id), id % 2 == 1);
+        }
+    }
+
+    #[test]
+    fn handle_round_trips_with_or_without_an_interface() -> Result<()> {
+        for (id, owned, interface, name) in [
+            (u64::MAX, false, Some("pkg:例/interface"), "счётчик"),
+            (1, true, None, ""),
+        ] {
+            let value = encode_resource_handle(id, owned, interface, name);
+            let handle = decode_resource_handle(&value)?;
+            assert_eq!((handle.id, handle.owned), (id, owned));
+            assert_eq!(handle.interface.as_deref(), interface);
+            assert_eq!(handle.resource, name);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_truncated_and_malformed_handles() {
+        let RmpvValue::Ext(tag, mut bytes) =
+            encode_resource_handle(1, true, Some("api"), "counter")
+        else {
+            unreachable!()
+        };
+        for len in 0..bytes.len() {
+            assert!(decode_resource_handle(&RmpvValue::Ext(tag, bytes[..len].to_vec())).is_err());
+        }
+        assert!(decode_resource_handle(&RmpvValue::Ext(tag + 1, bytes.clone())).is_err());
+        bytes.push(0);
+        assert!(decode_resource_handle(&RmpvValue::Ext(tag, bytes.clone())).is_err());
+        bytes.pop();
+        bytes[11] = 0xff;
+        assert!(decode_resource_handle(&RmpvValue::Ext(tag, bytes)).is_err());
+    }
+
+    #[test]
+    fn only_a_matching_owner_consumes_a_resource_and_rollback_restores_it() -> Result<()> {
+        let mut store = Store::new(&Engine::default(), ());
+        let resource = ResourceAny::try_from_resource(Resource::<()>::new_own(7), &mut store)?;
+        let mut resources = SessionResources {
+            fuel: None,
+            next_id: 1,
+            values: HashMap::new(),
+            descriptors: Vec::new(),
+        };
+        let handle = resources.lift(resource);
+        let mut taken = Vec::new();
+        let wrong = Type::Own(ResourceType::host::<u8>());
+        assert!(resources.lower(&wrong, &handle, &mut taken).is_err());
+        resources.lower(&Type::Borrow(resource.ty()), &handle, &mut taken)?;
+        assert!(taken.is_empty());
+        let own = Type::Own(resource.ty());
+        resources.lower(&own, &handle, &mut taken)?;
+        assert!(resources.lower(&own, &handle, &mut taken).is_err());
+        assert_eq!(taken.len(), 1);
+        resources.restore(taken);
+        let rt = Builder::new_current_thread().build()?;
+        assert!(rt.block_on(resources.drop_resource(&mut store, 1))?);
+        assert!(!rt.block_on(resources.drop_resource(&mut store, 1))?);
+        Ok(())
+    }
+
+    #[test]
+    fn every_destructor_gets_a_fresh_fuel_budget() -> Result<()> {
+        let engine = Engine::new(wasmtime::Config::new().consume_fuel(true))?;
+        let component = Component::new(
+            &engine,
+            include_bytes!("../../../test/lualib/wasm_component_test/resource_test/fuel.wasm"),
+        )?;
+        let mut store = Store::new(&engine, ());
+        store.set_fuel(1000)?;
+        Builder::new_current_thread().build()?.block_on(async {
+            let instance = Linker::new(&engine)
+                .instantiate_async(&mut store, &component)
+                .await?;
+            let mk = instance.get_typed_func::<(), (ResourceAny,)>(&mut store, "mk")?;
+            let mut resources = Vec::new();
+            for _ in 0..7 {
+                resources.push(mk.call_async(&mut store, ()).await?.0);
+            }
+            store.set_fuel(0)?;
+            drop_resources(&mut store, Some(1000), resources).await
+        })
+    }
+
+    #[test]
+    fn failed_batch_discards_only_new_resources_without_reusing_ids() -> Result<()> {
+        let mut store = Store::new(&Engine::default(), ());
+        let mut resources = SessionResources {
+            fuel: None,
+            next_id: 1,
+            values: HashMap::new(),
+            descriptors: Vec::new(),
+        };
+        let mut resource =
+            |rep| ResourceAny::try_from_resource(Resource::<()>::new_own(rep), &mut store);
+        let previous = decode_resource_handle(&resources.lift(resource(1)?))?.id;
+        let first_output = resources.next_id();
+        resources.lift(resource(2)?);
+        resources.lift(resource(3)?);
+
+        let rt = Builder::new_current_thread().build()?;
+        rt.block_on(resources.discard_outputs(&mut store, first_output))?;
+        assert_eq!(resources.next_id(), first_output + 2);
+        assert_eq!(resources.values.len(), 1);
+        assert!(rt.block_on(resources.drop_resource(&mut store, previous))?);
+        Ok(())
+    }
 }
