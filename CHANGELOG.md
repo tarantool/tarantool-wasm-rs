@@ -59,6 +59,8 @@ Named pipes no longer block unrelated component loads.
 
 Stateless workers start in parallel.
 
+`wasm.bind` skips formatting export signatures.
+
 ## 0.2.0
 
 ### Compatibility

@@ -40,8 +40,7 @@ use tarantool::{fiber, trigger::on_shutdown};
 use tokio::{runtime::Builder, sync::mpsc};
 use wasmtime::{
     component::{
-        types::ComponentItem, Component, ComponentExportIndex, HasData, Instance, InstancePre,
-        Linker, ResourceTable,
+        Component, ComponentExportIndex, HasData, Instance, InstancePre, Linker, ResourceTable,
     },
     Cache, CacheConfig, Engine, Precompiled, ResourceLimiter, Store, StoreLimits,
     StoreLimitsBuilder,
@@ -67,14 +66,13 @@ use self::{
         current_session_id, join_worker, worker_result_channel, CallJob, ExportCacheKey,
         WasmRunEntry, WorkerResultSender, WorkerStartup,
     },
-    exports::{collect_exports, export_info_from_component_func},
     interpreter::{
         close_interpreter_impl, run_interpreter_worker, start_wasm_interpreter_drop_resource,
         start_wasm_interpreter_export_call, InterpreterCommand, SharedInterpreterEntry,
     },
     linker::{build_runtime_linker, runtime_config},
     reentrancy::{current_call_chain, ensure_target_not_active},
-    registry::{ExportMap, LoadedModule, ModuleExecution, RuntimeState},
+    registry::{LoadedModule, ModuleExecution, RuntimeState},
     resources::{SessionCallResult, SessionResources},
     session::{close_session_impl, SessionCommand, WasmSession},
     shutdown::shutdown_runtime,
@@ -88,8 +86,7 @@ pub use self::{
     interpreter::{tt_wasm_interpreter_call, tt_wasm_interpreter_exec, tt_wasm_interpreter_key},
     pipe::{tt_wasm_pipe_spawn, PipeStream, DEFAULT_PIPE_CAPACITY, MAX_PIPE_CAPACITY},
     registry::{
-        tt_wasm_drop_module, tt_wasm_export_names, tt_wasm_load_module,
-        tt_wasm_precompile_component, tt_wasm_stats, ExportInfo,
+        tt_wasm_drop_module, tt_wasm_load_module, tt_wasm_precompile_component, tt_wasm_stats,
     },
     session::{tt_wasm_close_session, tt_wasm_open_session},
     store::WasmConfig,
@@ -98,6 +95,7 @@ pub(crate) use self::{
     execution::{
         start_wasm_call_function, start_wasm_call_functions, WasmRunHandle, WorkerResultReceiver,
     },
+    exports::tt_wasm_export_names,
     pipe::WasmPipeProcess,
     reentrancy::{install_call_chain, CallChain},
     session::{
