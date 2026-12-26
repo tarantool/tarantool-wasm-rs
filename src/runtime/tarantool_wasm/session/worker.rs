@@ -9,9 +9,10 @@ pub(super) fn run_session_worker(
     let WorkerStartup {
         caller_chain,
         ready_tx,
+        cancelled,
     } = startup;
     let instance_pre = &execution.instance_pre;
-    let mut store = match execution.init_store(store::StoreIo::Files(&|| ready_tx.is_closed())) {
+    let mut store = match execution.init_worker_store(cancelled) {
         Ok(store) => store,
         Err(err) => {
             let init_error =
@@ -43,6 +44,7 @@ pub(super) fn run_session_worker(
             return Err(init_error);
         }
     };
+    crate::runtime::wasm_fiber::configure_epoch_deadline(&mut store, || false);
     metrics::observe_instantiation(instantiation_started.elapsed());
     let mut resources = SessionResources::new(&execution, &instance, &mut store, 1);
     let mut scratch = CallScratch::default();

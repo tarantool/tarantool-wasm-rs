@@ -33,8 +33,8 @@ The original waiter receives the worker result. A second `wasm.join` fails.
 Cancellation cannot preempt a blocking host call or
 native code, and OS scheduling gives no strict wall-clock upper bound. Every
 other Store sharing the Engine rearms its deadline on these ticks. Stores
-created for sessions, interpreters, and stateless calls use the same callback;
-they trap when runtime shutdown begins. The shutdown path continues advancing
+created for sessions, interpreters, and stateless calls use the same callback
+and trap when runtime shutdown begins. The shutdown path continues advancing
 both engine epochs until all active workers exit.
 
 At Tarantool shutdown the runtime rejects new work, interrupts running stores,
@@ -136,7 +136,10 @@ local values = wasm.session_batch(s, {
 wasm.close_session(s)
 ```
 
-A session keeps one component instance and one store alive across calls, allowing in-memory guest state and resources to be reused between invocations.
+A session keeps one component instance and one store alive across calls,
+allowing in-memory guest state and resources to be reused between invocations.
+Cancelling a fiber waiting for `open_session`, `bind`, or a new interpreter
+also interrupts guest initialization at the next epoch checkpoint.
 Calling `wasm.drop(module_uid)` closes all sessions belonging to that module.
 A guest trap ends the session worker and invalidates all its resources.
 Use `wasm.close_session` to release the session handle and open a new session
@@ -162,8 +165,11 @@ local m = wasm.load(path, { interpreter = true })
 
 In this mode the runtime keeps one warmed interpreter instance per canonical
 component path. Loading the same path again reuses that instance only when the
-full configuration is identical; a different configuration is rejected. The
-instance is closed after the last module identifier for that path is dropped.
+configuration matches, including the order of IP addresses and ports.
+Aliases serialize calls through the same lock. Reloading a path after the
+last alias is dropped creates a fresh lock even while the old worker exits.
+Dropping the last alias rejects new proxy calls and interrupts any pending
+interpreter recovery before waiting for the old worker to exit.
 All Tarantool clients using that path observe the same guest state, and calls
 are executed sequentially by one worker. A failed `interpreter_exec` or
 `interpreter_call` returns an error without discarding the instance. A WASM

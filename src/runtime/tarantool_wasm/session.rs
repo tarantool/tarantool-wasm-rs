@@ -76,7 +76,7 @@ impl WasmInstanceTarget {
                 .is_some_and(|session| !session.cmd_tx.is_closed()),
             Self::Interpreter(entry) => {
                 entry.refcount.load(Ordering::Relaxed) != 0
-                    && id >= entry.first_resource_id.load(Ordering::Acquire)
+                    && id >= entry.state.first_resource_id.load(Ordering::Acquire)
             }
         }
     }
@@ -111,18 +111,14 @@ pub async fn tt_wasm_open_session(
 
 async fn open_session(module_uid: String, execution: ModuleExecution) -> Result<String> {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (ready_tx, ready_rx) = worker_result_channel();
-    let startup = WorkerStartup {
-        caller_chain: current_call_chain(),
-        ready_tx,
-    };
+    let (startup, ready) = WorkerStartup::channel(execution.instance_pre.engine());
 
     let module_uid_for_thread = module_uid.clone();
     let worker = spawn_tt_thread("wasm-session".to_string(), move || {
         worker::run_session_worker(module_uid_for_thread, execution, startup, cmd_rx)
     })?;
 
-    if let Err(err) = ready_rx.wait_for_startup().await {
+    if let Err(err) = ready.await {
         let _ = join_worker(worker).await;
         return Err(err);
     }

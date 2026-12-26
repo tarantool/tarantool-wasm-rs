@@ -18,7 +18,8 @@ Concurrent loads of the same interpreter share one instance. Equivalent
 IPv6 spellings in `allowed_ips` now match across loads.
 
 `wasm.drop` no longer leaks sessions opened concurrently or hangs when
-another fiber calls a saved interpreter proxy.
+another fiber calls a saved interpreter proxy. Dropping the last handle
+interrupts interpreter recovery.
 
 Concurrent session and interpreter starts return results to the right
 fiber. Lua callbacks reject waits that could deadlock.
@@ -32,7 +33,8 @@ closes or traps, `is_alive()` and `drop()` return `false` for its
 resources.
 
 Cancelling a fiber skips queued `wasm.call` jobs and remaining
-`wasm.batch` items.
+`wasm.batch` items. Cancellation also interrupts session and interpreter
+initialization.
 
 `wasm.run` and `wasm.pipe.spawn` yield during startup. Cancelling the
 waiting fiber requests cancellation of the command.

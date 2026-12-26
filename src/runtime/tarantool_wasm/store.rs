@@ -429,11 +429,27 @@ impl ModuleExecution {
             let mut store = Store::new(self.instance_pre.engine(), wasi_view);
             store.limiter(|state| &mut state.limits);
             self.reset_store_fuel(&mut store);
-            crate::runtime::wasm_fiber::configure_epoch_deadline(&mut store, None);
+            crate::runtime::wasm_fiber::configure_epoch_deadline(&mut store, || false);
             Ok(store)
         })();
         metrics::observe_store_setup(started.elapsed());
         result
+    }
+
+    pub(super) fn init_worker_store(
+        &self,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Store<SyncWasmStates>> {
+        let mut store = self.init_store(StoreIo::Files(&|| cancelled.load(Ordering::Acquire)))?;
+        let flag = Arc::clone(&cancelled);
+        crate::runtime::wasm_fiber::configure_epoch_deadline(&mut store, move || {
+            flag.load(Ordering::Acquire)
+        });
+        // Check after installing the deadline so a concurrent tick cannot be lost.
+        if cancelled.load(Ordering::Acquire) {
+            return Err(anyhow!("WASM startup cancelled"));
+        }
+        Ok(store)
     }
 
     pub(super) fn reset_store_fuel(&self, store: &mut Store<SyncWasmStates>) {

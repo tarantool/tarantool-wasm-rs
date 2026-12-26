@@ -276,6 +276,7 @@ pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Str
         .canonicalize()
         .map_err(|err| anyhow!("failed to canonicalize `{path}`: {err}"))?;
 
+    let uid = runtime_state.next_uid.fetch_add(1, Ordering::Relaxed);
     let loaded = if config.interpreter {
         let path_key = canonical_path.to_string_lossy().to_string();
 
@@ -303,22 +304,20 @@ pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Str
             } else {
                 let execution = ModuleExecution::load(&canonical_path, config)?;
                 let (cmd_tx, cmd_rx) = std_mpsc::channel();
-                let (ready_tx, ready_rx) = worker_result_channel();
-                let startup = WorkerStartup {
-                    caller_chain: current_call_chain(),
-                    ready_tx,
-                };
+                let (startup, ready) = WorkerStartup::channel(execution.instance_pre.engine());
 
-                let first_resource_id = Arc::new(AtomicU64::new(1));
+                let state = Arc::new(interpreter::InterpreterState::new(
+                    execution.instance_pre.engine(),
+                ));
                 let worker = spawn_tt_thread("wasm-interpreter".to_string(), {
-                    let first_resource_id = Arc::clone(&first_resource_id);
+                    let state = Arc::clone(&state);
                     let path_key_for_thread = path_key.clone();
                     let execution = execution.clone();
                     move || {
                         run_interpreter_worker(
                             path_key_for_thread,
                             execution,
-                            &first_resource_id,
+                            &state,
                             startup,
                             cmd_rx,
                         )
@@ -329,7 +328,7 @@ pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Str
                     starting.insert(path_key.clone(), worker.thread().id())
                 });
                 let _startup = InterpreterStartup(path_key.clone());
-                if let Err(err) = ready_rx.wait_for_startup().await {
+                if let Err(err) = ready.await {
                     let _ = join_worker(worker).await;
                     return Err(err);
                 }
@@ -340,12 +339,13 @@ pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Str
                 }
 
                 let created = Arc::new(SharedInterpreterEntry {
+                    lock_id: uid,
                     path_key: path_key.clone(),
                     execution,
                     cmd_tx,
                     join_handle: Mutex::new(Some(worker)),
                     refcount: AtomicU64::new(1),
-                    first_resource_id,
+                    state,
                 });
                 runtime_state
                     .shared_interpreters
@@ -362,11 +362,7 @@ pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Str
     };
 
     lifecycle::ensure_running()?;
-    let uid = format!(
-        "{}#{}",
-        path,
-        runtime_state.next_uid.fetch_add(1, Ordering::Relaxed)
-    );
+    let uid = format!("{path}#{uid}");
     runtime_state
         .modules
         .write()
@@ -433,6 +429,7 @@ pub async fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
         }
 
         if previous == 1 {
+            entry.state.close();
             let path_key = entry.path_key.clone();
             {
                 let mut registry = runtime_state.shared_interpreters.write().unwrap();
