@@ -312,7 +312,7 @@ pub(crate) fn start_wasm_call_function(
         .with_call_chain(call_chain);
     let (result_tx, result_rx) = worker_result_channel();
     let mut pool = runtime_state.stateless_workers.lock().unwrap();
-    let pool = match pool.as_ref() {
+    let pool = match pool.as_mut() {
         Some(pool) => pool,
         None => pool.insert(StatelessWorkerPool::new()?),
     };
@@ -345,7 +345,7 @@ pub(crate) fn start_wasm_call_functions(
 
     let (result_tx, result_rx) = worker_result_channel();
     let mut pool = runtime_state.stateless_workers.lock().unwrap();
-    let pool = match pool.as_ref() {
+    let pool = match pool.as_mut() {
         Some(pool) => pool,
         None => pool.insert(StatelessWorkerPool::new()?),
     };

@@ -22,6 +22,10 @@ Interpreter recovery invalidates old resource handles.
 
 Writes to guest stdin now report a closed pipe after the guest exits.
 
+### Performance
+
+Stateless workers start in parallel.
+
 ## 0.2.0
 
 ### Compatibility
