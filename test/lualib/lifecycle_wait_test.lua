@@ -10,7 +10,7 @@ local g = t.group('lifecycle_wait', t.helpers.matrix({
     case = {'stats', 'concurrent_load', 'different_paths', 'failed_startup',
             'different_config', 'close_session', 'drop', 'drop_interpreter',
             'drop_during_open', 'drop_with_saved_proxy', 'concurrent_sessions',
-            'mixed_startup', 'load_config_snapshot', 'cancel_startup',
+            'mixed_startup', 'load_config_snapshot', 'cancel_startup', 'cancel_stateless',
             'crossing_callbacks', 'run_startup', 'join_from_callback'},
 }))
 

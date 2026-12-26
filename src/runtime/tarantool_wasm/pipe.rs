@@ -213,35 +213,13 @@ pub fn tt_wasm_pipe_spawn(
     lifecycle::ensure_running()?;
     reap_finished_pipes();
     validate_capacity(capacity)?;
-    let loaded = runtime_state
-        .modules
-        .read()
-        .unwrap()
-        .get(&module_uid)
-        .ok_or_else(|| anyhow!("module `{module_uid}` not found"))?
-        .clone();
-    let mut cfg = loaded.config;
-    if let Some(config) = config {
-        cfg = config;
-    }
-    if cfg.max_instructions.is_some() && !loaded.fuel {
-        return Err(anyhow!(
-            "module `{module_uid}` was loaded without fuel support"
-        ));
-    }
-    let fuel = loaded.fuel;
-    let instance_pre = loaded.instance_pre;
+    let execution = ModuleExecution::get(&module_uid, config)?;
     let (streams, endpoints) = bounded_stdio(capacity);
     let terminal = Arc::new(Mutex::new(None));
     let worker_terminal = Arc::clone(&terminal);
     let (canceler_tx, canceler_rx) = std_mpsc::channel();
     let handle = spawn_tt_thread("wasm-pipe".to_string(), move || {
-        let engine = if fuel {
-            &runtime_state.fuel_engine
-        } else {
-            &runtime_state.engine
-        };
-        let store = match init_store(engine, &cfg, fuel, store::StoreIo::Pipe(streams)) {
+        let store = match execution.init_store(store::StoreIo::Pipe(streams)) {
             Ok(state) => state,
             Err(err) => {
                 let message = format!("{err:#}");
@@ -249,7 +227,7 @@ pub fn tt_wasm_pipe_spawn(
                 return Err(anyhow!(message));
             }
         };
-        let fiber = WasmFiber::new(store, instance_pre)?;
+        let fiber = WasmFiber::new(store, execution.instance_pre)?;
         let _ = canceler_tx.send(Ok(fiber.canceler()));
         let result = fiber.block_on_status();
         let mut terminal = worker_terminal.lock().unwrap();

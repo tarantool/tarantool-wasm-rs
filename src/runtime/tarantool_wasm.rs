@@ -62,10 +62,7 @@ use crate::runtime::{
 };
 
 use self::{
-    calls::{
-        execute_call_job, execute_call_job_on_instance, execute_session_call_job_on_instance,
-        resolve_call_export_index, CallScratch, ExportCache,
-    },
+    calls::{CallScratch, ExportCache},
     execution::{
         current_session_id, join_worker, worker_result_channel, CallJob, ExportCacheKey,
         WasmRunEntry, WorkerResultSender, WorkerStartup,
@@ -78,13 +75,13 @@ use self::{
     },
     linker::{build_runtime_linker, runtime_config},
     reentrancy::{current_call_chain, ensure_target_not_active},
-    registry::{ExportMap, ModuleMode, PreparedComponent, RuntimeState},
+    registry::{ExportMap, LoadedModule, ModuleExecution, RuntimeState},
     resources::{SessionCallResult, SessionResources},
     session::{close_session_impl, SessionCommand, WasmSession},
     shutdown::shutdown_runtime,
-    store::{init_store, instantiate_with_call_chain, reset_store_fuel},
+    store::instantiate_with_call_chain,
     threading::spawn_tt_thread,
-    worker_pool::{StatelessExecution, StatelessWorkerPool},
+    worker_pool::StatelessWorkerPool,
 };
 
 pub use self::{

@@ -6,11 +6,7 @@ use super::*;
 
 pub(crate) struct SharedInterpreterEntry {
     pub(super) path_key: String,
-    pub(super) component: Component,
-    pub(super) instance_pre: InstancePre<SyncWasmStates>,
-    pub(super) config: WasmConfig,
-    pub(super) fuel: bool,
-    pub(super) export_cache: Arc<ExportCache>,
+    pub(super) execution: ModuleExecution,
     pub(super) cmd_tx: std_mpsc::Sender<InterpreterCommand>,
     pub(super) join_handle: Mutex<Option<JoinHandle<Result<()>>>>,
     pub(super) refcount: AtomicU64,
@@ -51,42 +47,23 @@ pub(super) enum InterpreterCommand {
     },
     ExportCall(CallJob, WorkerResultSender<SessionCallResult>),
     DropResource(u64, Option<WorkerResultSender<bool>>),
-    Close(WorkerResultSender<()>),
+    Close,
 }
 
 pub(super) async fn close_interpreter_impl(
     path_key: &str,
     entry: Arc<SharedInterpreterEntry>,
 ) -> Result<()> {
-    let (close_tx, close_rx) = worker_result_channel();
-    if entry
-        .cmd_tx
-        .send(InterpreterCommand::Close(close_tx))
-        .is_ok()
-    {
-        close_rx.recv().await?;
-    }
-
-    // Joining yields TX. A saved proxy can then lock this mutex to check the worker ID.
-    let handle = entry.join_handle.lock().unwrap().take();
-    if let Some(handle) = handle {
-        join_worker(handle)
-            .await
-            .map_err(|err| anyhow!("interpreter `{path_key}` worker failed: {err}"))?;
-    }
-
-    Ok(())
+    let _ = entry.cmd_tx.send(InterpreterCommand::Close);
+    execution::join_closing_worker(&entry.join_handle)
+        .await
+        .map_err(|err| anyhow!("interpreter `{path_key}` worker failed: {err}"))
 }
 
 fn interpreter_entry_for_module(module_uid: &str) -> Result<Arc<SharedInterpreterEntry>> {
-    let modules = runtime_state.modules.read().unwrap();
-    let loaded = modules
-        .get(module_uid)
-        .ok_or_else(|| anyhow!("module `{module_uid}` not found"))?;
-
-    match &loaded.mode {
-        ModuleMode::Interpreter(entry) => Ok(Arc::clone(entry)),
-        ModuleMode::Regular => Err(anyhow!(
+    match LoadedModule::get(module_uid)? {
+        LoadedModule::Interpreter(entry) => Ok(entry),
+        LoadedModule::Regular(_) => Err(anyhow!(
             "module `{module_uid}` is not loaded in interpreter mode"
         )),
     }

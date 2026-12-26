@@ -55,6 +55,11 @@ call skips workers in its active call chain and workers waiting for other
 callbacks. If all eligible queues are full, the call returns an explicit
 backpressure error instead of growing an unbounded queue or deadlocking.
 
+When the calling fiber is cancelled, the worker skips queued `wasm.call`
+and `wasm.batch` jobs. If a batch is already running, the current guest call
+can finish, but the worker skips the remaining calls. The same rules apply
+with and without file redirection.
+
 Loaded components are compiled once and cached by canonical path, source
 bytes, and fuel mode. Repeated loads of an unchanged file reuse the compiled
 `Component`; they do not share a `Store`, instance, or guest state unless the

@@ -27,6 +27,9 @@ transferred to the guest.
 
 Interpreter recovery invalidates old resource handles.
 
+Cancelling a fiber skips queued `wasm.call` jobs and remaining
+`wasm.batch` items.
+
 `wasm.run` yields during startup.
 
 Writes to guest stdin now report a closed pipe after the guest exits.

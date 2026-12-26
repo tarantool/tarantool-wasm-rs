@@ -207,6 +207,10 @@ assert(results[1] == 3 and results[2] == 30)
 wasm.drop(module)
 ```
 
+If the waiting fiber is cancelled, the worker skips queued `wasm.call` and
+`wasm.batch` jobs. A running guest call can finish. The worker checks for
+cancellation before starting each subsequent batch item.
+
 Interface exports use the selector `<interface>::<function>`:
 
 ```lua

@@ -5,16 +5,17 @@ use anyhow::{anyhow, Result};
 use hashbrown::{Equivalent, HashMap};
 use rmpv::Value as RmpvValue;
 use wasmtime::{
-    component::{
-        types::Type, Component, ComponentExportIndex, Instance, InstancePre, ResourceAny, Val,
-    },
+    component::{types::Type, ComponentExportIndex, Instance, ResourceAny, Val},
     AsContext, Store,
 };
 
 use crate::runtime::convert::{to_component_val, val_to_rmpv};
 use crate::runtime::metrics;
 
-use super::{instantiate_with_call_chain, CallJob, ExportCacheKey, SyncWasmStates};
+use super::{
+    instantiate_with_call_chain, store::StoreIo, CallJob, ExportCacheKey, ModuleExecution,
+    SyncWasmStates,
+};
 use super::{
     resources::{to_session_val, SessionCallResult},
     SessionResources,
@@ -63,44 +64,44 @@ impl CallScratch {
 
 pub(super) type ExportCache = RwLock<HashMap<ExportCacheKey, ComponentExportIndex>>;
 
-pub(super) fn resolve_call_export_index(
-    component: &Component,
-    export_cache: &ExportCache,
-    job: &CallJob,
-) -> Result<ComponentExportIndex> {
-    let borrowed_key = ExportCacheKeyRef {
-        interface: job.interface.as_deref(),
-        func: &job.func,
-    };
-    if let Some(index) = export_cache.read().unwrap().get(&borrowed_key).copied() {
-        metrics::observe_export_cache_hit();
-        return Ok(index);
+impl ModuleExecution {
+    pub(super) fn resolve_call_export_index(&self, job: &CallJob) -> Result<ComponentExportIndex> {
+        let component = self.instance_pre.component();
+        let export_cache = &self.export_cache;
+        let borrowed_key = ExportCacheKeyRef {
+            interface: job.interface.as_deref(),
+            func: &job.func,
+        };
+        if let Some(index) = export_cache.read().unwrap().get(&borrowed_key).copied() {
+            metrics::observe_export_cache_hit();
+            return Ok(index);
+        }
+        metrics::observe_export_cache_miss();
+
+        let resolved = if let Some(interface_name) = job.interface.as_deref() {
+            let interface_index = component
+                .get_export_index(None, interface_name)
+                .ok_or_else(|| anyhow!("interface export `{}` not found", interface_name))?;
+
+            component
+                .get_export_index(Some(&interface_index), &job.func)
+                .ok_or_else(|| {
+                    anyhow!(
+                        "function `{}` not found in interface `{}`",
+                        job.func,
+                        interface_name
+                    )
+                })?
+        } else {
+            component
+                .get_export_index(None, &job.func)
+                .ok_or_else(|| anyhow!("function `{}` not found at top level", job.func))?
+        };
+
+        let key = job.cache_key();
+        let mut cache = export_cache.write().unwrap();
+        Ok(*cache.entry(key).or_insert(resolved))
     }
-    metrics::observe_export_cache_miss();
-
-    let resolved = if let Some(interface_name) = job.interface.as_deref() {
-        let interface_index = component
-            .get_export_index(None, interface_name)
-            .ok_or_else(|| anyhow!("interface export `{}` not found", interface_name))?;
-
-        component
-            .get_export_index(Some(&interface_index), &job.func)
-            .ok_or_else(|| {
-                anyhow!(
-                    "function `{}` not found in interface `{}`",
-                    job.func,
-                    interface_name
-                )
-            })?
-    } else {
-        component
-            .get_export_index(None, &job.func)
-            .ok_or_else(|| anyhow!("function `{}` not found at top level", job.func))?
-    };
-
-    let key = job.cache_key();
-    let mut cache = export_cache.write().unwrap();
-    Ok(*cache.entry(key).or_insert(resolved))
 }
 
 fn values_to_rmpv(
@@ -182,120 +183,113 @@ pub(super) async fn invoke_guest<T>(
     result.map_err(Into::into)
 }
 
-pub(super) async fn execute_call_job(
-    store: &mut Store<SyncWasmStates>,
-    instance_pre: &InstancePre<SyncWasmStates>,
-    component: &Component,
-    export_cache: &ExportCache,
-    job: &CallJob,
-    scratch: &mut CallScratch,
-) -> Result<RmpvValue> {
-    let started = Instant::now();
-    let instance_result =
-        instantiate_with_call_chain(store, instance_pre, job.call_chain.clone()).await;
-    metrics::observe_instantiation(started.elapsed());
-    let instance = instance_result?;
-    execute_call_job_on_instance(
-        store,
-        &instance,
-        component,
-        export_cache,
-        CallMode::Plain,
-        job,
-        scratch,
-    )
-    .await
-}
-
-pub(super) async fn execute_session_call_job_on_instance(
-    store: &mut Store<SyncWasmStates>,
-    instance: &Instance,
-    component: &Component,
-    export_cache: &ExportCache,
-    resources: &mut SessionResources,
-    job: &CallJob,
-    scratch: &mut CallScratch,
-) -> SessionCallResult {
-    let mut consumed = Vec::new();
-    let value = execute_call_job_on_instance(
-        store,
-        instance,
-        component,
-        export_cache,
-        CallMode::Session {
-            resources,
-            consumed: &mut consumed,
-        },
-        job,
-        scratch,
-    )
-    .await;
-    SessionCallResult { value, consumed }
-}
-
-pub(super) async fn execute_call_job_on_instance(
-    store: &mut Store<SyncWasmStates>,
-    instance: &Instance,
-    component: &Component,
-    export_cache: &ExportCache,
-    mut mode: CallMode<'_>,
-    job: &CallJob,
-    scratch: &mut CallScratch,
-) -> Result<RmpvValue> {
-    scratch.clear();
-    // Keep early returns inside the block so all paths release the call
-    // chain and clear the reusable buffers before the next job.
-    let result = async {
-        let state = store.data_mut();
-        state.set_caller_session_id(job.caller_session_id);
-        state.enter_call(job.call_chain.clone())?;
-        let func_index = resolve_call_export_index(component, export_cache, job)?;
-
-        let export = instance
-            .get_func(&mut *store, func_index)
-            .ok_or_else(|| anyhow!("function export `{}` not found", job.func))?;
-
-        let export_ty = export.ty(store.as_context());
-        scratch
-            .param_types
-            .extend(export_ty.params().map(|(_, ty)| ty));
-        let param_count = scratch.param_types.len();
-
-        if job.args.len() != param_count {
-            return Err(anyhow!(
-                "argument count mismatch for `{}`: expected {}, got {}",
-                job.func,
-                param_count,
-                job.args.len()
-            ));
+impl ModuleExecution {
+    pub(super) async fn execute_stateless(
+        &self,
+        job: &CallJob,
+        scratch: &mut CallScratch,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<RmpvValue> {
+        if cancelled() {
+            return Err(anyhow!("stateless call cancelled"));
         }
+        let mut store = self.init_store(StoreIo::Files(cancelled))?;
+        let started = Instant::now();
+        let instance =
+            instantiate_with_call_chain(&mut store, &self.instance_pre, job.call_chain.clone())
+                .await;
+        metrics::observe_instantiation(started.elapsed());
+        self.execute_on_instance(&mut store, &instance?, CallMode::Plain, job, scratch)
+            .await
+    }
 
-        let lowering_started = Instant::now();
-        let args = mode.lower_arguments(&job.args, scratch);
-        metrics::observe_argument_lowering(lowering_started.elapsed());
-        args?;
+    pub(super) async fn execute_session_call(
+        &self,
+        store: &mut Store<SyncWasmStates>,
+        instance: &Instance,
+        resources: &mut SessionResources,
+        job: &CallJob,
+        scratch: &mut CallScratch,
+    ) -> SessionCallResult {
+        let mut consumed = Vec::new();
+        let value = self
+            .execute_on_instance(
+                store,
+                instance,
+                CallMode::Session {
+                    resources,
+                    consumed: &mut consumed,
+                },
+                job,
+                scratch,
+            )
+            .await;
+        SessionCallResult::new(value, consumed)
+    }
 
-        scratch.result_types.extend(export_ty.results());
-        scratch
-            .results
-            .resize(scratch.result_types.len(), Val::Bool(false));
+    pub(super) async fn execute_on_instance(
+        &self,
+        store: &mut Store<SyncWasmStates>,
+        instance: &Instance,
+        mut mode: CallMode<'_>,
+        job: &CallJob,
+        scratch: &mut CallScratch,
+    ) -> Result<RmpvValue> {
+        scratch.clear();
+        // Keep early returns inside the block so all paths release the call
+        // chain and clear the reusable buffers before the next job.
+        let result = async {
+            let state = store.data_mut();
+            state.set_caller_session_id(job.caller_session_id);
+            state.enter_call(job.call_chain.clone())?;
+            let func_index = self.resolve_call_export_index(job)?;
 
-        invoke_guest(store, async |store| {
-            export
-                .call_async(store, &scratch.wasm_args, &mut scratch.results)
-                .await
-        })
-        .await?;
+            let export = instance
+                .get_func(&mut *store, func_index)
+                .ok_or_else(|| anyhow!("function export `{}` not found", job.func))?;
 
-        let lifting_started = Instant::now();
-        let result = mode.lift_results(scratch);
-        metrics::observe_result_lifting(lifting_started.elapsed());
+            let export_ty = export.ty(store.as_context());
+            scratch
+                .param_types
+                .extend(export_ty.params().map(|(_, ty)| ty));
+            let param_count = scratch.param_types.len();
+
+            if job.args.len() != param_count {
+                return Err(anyhow!(
+                    "argument count mismatch for `{}`: expected {}, got {}",
+                    job.func,
+                    param_count,
+                    job.args.len()
+                ));
+            }
+
+            let lowering_started = Instant::now();
+            let args = mode.lower_arguments(&job.args, scratch);
+            metrics::observe_argument_lowering(lowering_started.elapsed());
+            args?;
+
+            scratch.result_types.extend(export_ty.results());
+            scratch
+                .results
+                .resize(scratch.result_types.len(), Val::Bool(false));
+
+            invoke_guest(store, async |store| {
+                export
+                    .call_async(store, &scratch.wasm_args, &mut scratch.results)
+                    .await
+            })
+            .await?;
+
+            let lifting_started = Instant::now();
+            let result = mode.lift_results(scratch);
+            metrics::observe_result_lifting(lifting_started.elapsed());
+            result
+        }
+        .await;
+        store.data_mut().leave_call();
+        scratch.clear();
         result
     }
-    .await;
-    store.data_mut().leave_call();
-    scratch.clear();
-    result
 }
 
 #[cfg(test)]
