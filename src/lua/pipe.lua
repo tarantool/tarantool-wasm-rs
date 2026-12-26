@@ -40,23 +40,33 @@ local stdin = gates()
 local outputs = {stdout = gates(), stderr = gates()}
 local any_reader = gates()
 
-local function read_available(self, size)
-    local stdout, stderr = outputs.stdout[self], outputs.stderr[self]
-    return try_read(self, nil, size, stdout and not stdout:is_empty(), stderr and not stderr:is_empty())
+local function busy(gate)
+    return gate == true or (gate and not gate:is_empty())
 end
 
-local function with_stream(self, due, stream, fn, ...)
+local function read_available(self, size)
+    return try_read(self, nil, size, busy(outputs.stdout[self]), busy(outputs.stderr[self]))
+end
+
+local function with_stream(self, due, stream, operation, ...)
     local gate = stream[self]
     if not gate then
-        gate = fiber.channel(1)
-        stream[self] = gate
-    elseif not gate:is_empty() then
-        check_wait(self)
+        -- No channel is needed until a second fiber wants the same stream.
+        stream[self] = true
+    else
+        if busy(gate) then check_wait(self) end
+        if gate == true then
+            gate = fiber.channel(1)
+            gate:put(true) -- Reserve the slot for the current owner.
+            stream[self] = gate
+        end
+        local remaining = due and math.max(0, due - monotonic())
+        if not gate:put(true, remaining) then error('pipe operation timed out', 0) end
     end
-    local remaining = due and math.max(0, due - monotonic())
-    if not gate:put(true, remaining) then error('pipe operation timed out', 0) end
-    local ok, a, b, c = pcall(fn, self, due, ...)
-    gate:get()
+    local ok, a, b, c = pcall(poll, self, due, operation, ...)
+    -- A waiter may have installed a channel while poll yielded.
+    gate = stream[self]
+    if gate == true then stream[self] = nil else gate:get() end
     if not ok then error(a, 0) end
     return a, b, c
 end
@@ -64,7 +74,7 @@ end
 local methods = {}
 
 function methods:write(data, options)
-    return (with_stream(self, deadline(options), stdin, poll, try_write, data))
+    return (with_stream(self, deadline(options), stdin, try_write, data))
 end
 
 function methods:read(options)
@@ -73,14 +83,14 @@ function methods:read(options)
     if not outputs[stream] then
         error(('invalid pipe stream `%s`'):format(tostring(stream)), 2)
     end
-    local data, eof = with_stream(self, deadline(options), outputs[stream], poll,
+    local data, eof = with_stream(self, deadline(options), outputs[stream],
         try_read, stream == 'stderr', max_bytes(options))
     return data, eof
 end
 
 function methods:read_any(options)
     local data, eof, stream = with_stream(self, deadline(options), any_reader,
-        poll, read_available, max_bytes(options))
+        read_available, max_bytes(options))
     return stream, data, eof
 end
 
