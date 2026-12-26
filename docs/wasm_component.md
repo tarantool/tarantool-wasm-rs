@@ -70,11 +70,20 @@ and `wasm.batch` jobs. If a batch is already running, the current guest call
 can finish, but the worker skips the remaining calls. The same rules apply
 with and without file redirection.
 
-Loaded components are compiled once and cached by canonical path, source
-bytes, and fuel mode. Repeated loads of an unchanged file reuse the compiled
-`Component`; they do not share a `Store`, instance, or guest state unless the
-session or shared-interpreter APIs are used. The cache holds at most 32
-compiled components and evicts the oldest entry when full.
+A dedicated loader thread reads, compares, and compiles components while
+the calling Lua fiber yields. It handles regular files sequentially. A
+separate thread reads each stream, so a FIFO waiting for a writer does
+not block unrelated loads. The cache matches the canonical path, fuel
+mode, precompiled mode, and exact source bytes. The loader compares
+regular files in chunks so a cache hit avoids allocating another copy
+of the file. Repeated loads reuse the compiled
+`Component`. Stateless calls still get a fresh instance and store.
+The cache holds at most 32 compiled components and evicts the oldest
+entry when full.
+
+Even a regular `wasm.load` that hits the cache yields. Load components
+before starting a transaction that cannot survive a fiber yield.
+
 Each cached component also keeps Wasmtime's `InstancePre`, so linker work is
 performed once at load time and reused by calls, sessions, interpreters, and
 background runs. A persistent Wasmtime compilation cache additionally avoids

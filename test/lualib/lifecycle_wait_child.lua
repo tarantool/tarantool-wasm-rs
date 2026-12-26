@@ -8,14 +8,77 @@ local callbacks = fio.pathjoin(dir, 'bindings', 'wasm_component_test', 'bindings
 local path = fio.pathjoin(dir, 'lualib', 'wasm_component_test', 'export_test',
     'c', 'adder.component.wasm')
 
-local function start_load(opts)
+local function start_load(opts, filename)
     local done = fiber.channel(1)
     -- fiber.create returns at the first yield, while load waits for the worker.
     fiber.create(function()
-        done:put({pcall(wasm.load, path, opts)})
+        done:put({pcall(wasm.load, filename or path, opts)})
     end)
     assert(done:is_empty(), 'load did not yield during startup')
     return done
+end
+
+local function cached_load()
+    local first_load = start_load({})
+    local cwd = fio.cwd()
+    assert(fio.chdir(fio.dirname(path)))
+    local relative = start_load({}, fio.basename(path))
+    assert(fio.chdir(cwd))
+    local loaded, first = unpack(assert(first_load:get(5)))
+    assert(loaded, tostring(first))
+    local success, module = unpack(assert(relative:get(5)))
+    assert(success and wasm.drop(module), tostring(module))
+
+    for _, opts in ipairs({{}, {interpreter = true}}) do
+        for _, invalid in ipairs({'', path .. '.missing', path .. '/.', path .. '/'}) do
+            local ok, err = unpack(assert(start_load(opts, invalid):get(5)))
+            assert(not ok and tostring(err):find('failed to canonicalize', 1, true), tostring(err))
+        end
+    end
+
+    local hits = wasm.stats().cache.components.hits
+    local done = start_load({})
+    assert(wasm.stats().current.modules == 1)
+    local ok, second = unpack(assert(done:get(5)))
+    assert(ok and second ~= first, tostring(second))
+    assert(wasm.stats().cache.components.hits == hits + 1)
+    assert(wasm.drop(first) and wasm.drop(second))
+end
+
+local function stream_load()
+    local ffi = require('ffi')
+    ffi.cdef('int mkfifo(const char *pathname, unsigned int mode);')
+    local tmp = fio.tempdir()
+    local fifo = fio.pathjoin(tmp, 'component')
+    assert(ffi.C.mkfifo(fifo, 384) == 0)
+    local file = assert(io.open(path, 'rb'))
+    local bytes = file:read('*a')
+    file:close()
+    assert(wasm.drop(wasm.load(path)))
+    local done = fiber.channel(1)
+    for _, cancel in ipairs({false, true}) do
+        local reader = fiber.create(function()
+            done:put({pcall(wasm.load, fifo)})
+        end)
+        local writer = assert(fio.open(fifo, {'O_WRONLY'}))
+        -- A reader waiting for bytes must not prevent an unrelated cache hit.
+        local ok, module = unpack(assert(start_load({}):get(3)))
+        assert(ok and wasm.drop(module))
+        if cancel then
+            reader:cancel()
+        else
+            assert(writer:write(bytes))
+            writer:close()
+        end
+        local loaded, result = unpack(assert(done:get(5)))
+        if cancel then
+            assert(not loaded and tostring(result):find('cancel', 1, true), tostring(result))
+            writer:close()
+        else
+            assert(loaded and wasm.drop(result), tostring(result))
+        end
+    end
+    fio.rmtree(tmp)
 end
 
 local function startup(case)
@@ -30,7 +93,8 @@ local function startup(case)
         assert(wasm.drop(result[2]))
         return
     end
-    local second_path = path
+    -- Distinct spellings of one file must share the same startup reservation.
+    local second_path = fio.dirname(path) .. '/./' .. fio.basename(path)
     if case == 'different_paths' then
         second_path = fio.pathjoin(dir, 'lualib', 'wasm_component_test',
             'cancel_run_test', 'adder.component.wasm')
@@ -445,6 +509,7 @@ local function cancel_startup()
     for _, start in ipairs({
         function() return wasm.open_session(module) end,
         function() return wasm.bind(module) end,
+        function() return wasm.load(path) end,
         function() return wasm.load(path, {interpreter = true}) end,
     }) do
         local done = fiber.channel(1)
@@ -618,6 +683,10 @@ end
 
 if arg[1] == 'callback_pool' or arg[1] == 'callback_pending' then
     callback_pool(arg[1] == 'callback_pending')
+elseif arg[1] == 'stream_load' then
+    stream_load()
+elseif arg[1] == 'cached_load' then
+    cached_load()
 elseif arg[1] == 'callback_child' then
     callback_child()
 elseif arg[1] == 'stale_interpreter' then

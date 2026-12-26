@@ -6,12 +6,17 @@ pub(super) fn shutdown_runtime() -> Result<()> {
         return Ok(());
     }
 
+    let loader = runtime_state
+        .loader
+        .lock()
+        .unwrap()
+        .take()
+        .map(|loader| loader.stop());
     let mut pool = runtime_state.stateless_workers.lock().unwrap().take();
     if let Some(pool) = pool.as_mut() {
         pool.shutdown();
     }
-    runtime_state.engine.increment_epoch();
-    runtime_state.fuel_engine.increment_epoch();
+    runtime_state.increment_epochs();
     let sessions = loop {
         if let Ok(mut sessions) = runtime_state.sessions.try_write() {
             break sessions.drain().collect::<Vec<_>>();
@@ -58,34 +63,25 @@ pub(super) fn shutdown_runtime() -> Result<()> {
         // starts and create a store after the first epoch increment. Keep
         // advancing both epochs until every worker has exited so that this
         // narrow race cannot leave shutdown waiting on an uninterruptible job.
-        runtime_state.engine.increment_epoch();
-        runtime_state.fuel_engine.increment_epoch();
+        runtime_state.increment_epochs();
         drain_stopping_queue();
         fiber::sleep(Duration::from_millis(1));
     }
     drain_stopping_queue();
 
     let mut errors = Vec::new();
+    join_worker_at_shutdown("component loader", loader, &mut errors);
     for (name, session) in sessions {
-        join_worker_at_shutdown(
-            &format!("session `{name}`"),
-            &session.join_handle,
-            &mut errors,
-        );
+        let handle = session.join_handle.lock().unwrap().take();
+        join_worker_at_shutdown(&format!("session `{name}`"), handle, &mut errors);
     }
     for (name, interpreter) in interpreters {
-        join_worker_at_shutdown(
-            &format!("interpreter `{name}`"),
-            &interpreter.join_handle,
-            &mut errors,
-        );
+        let handle = interpreter.join_handle.lock().unwrap().take();
+        join_worker_at_shutdown(&format!("interpreter `{name}`"), handle, &mut errors);
     }
     for (id, run) in runs {
-        join_worker_at_shutdown(
-            &format!("background run #{id}"),
-            &run.join_handle,
-            &mut errors,
-        );
+        let handle = run.join_handle.lock().unwrap().take();
+        join_worker_at_shutdown(&format!("background run #{id}"), handle, &mut errors);
     }
     session::join_all_detached_workers();
     for pipe in pipes {
@@ -99,7 +95,6 @@ pub(super) fn shutdown_runtime() -> Result<()> {
     runtime_state.pipes.write().unwrap().clear();
 
     runtime_state.modules.write().unwrap().clear();
-    runtime_state.components.write().unwrap().clear();
     lifecycle::finish_stopping();
     if errors.is_empty() {
         Ok(())
@@ -110,10 +105,10 @@ pub(super) fn shutdown_runtime() -> Result<()> {
 
 fn join_worker_at_shutdown(
     name: &str,
-    handle: &Mutex<Option<JoinHandle<Result<()>>>>,
+    handle: Option<JoinHandle<Result<()>>>,
     errors: &mut Vec<String>,
 ) {
-    let Some(handle) = handle.lock().unwrap().take() else {
+    let Some(handle) = handle else {
         return;
     };
     match handle.join() {

@@ -1,4 +1,4 @@
-mod stdio;
+pub(super) mod stdio;
 
 use super::*;
 use crate::bindings::handles::NativeHandles;
