@@ -82,7 +82,10 @@ impl ComponentLoader {
         ready.wait_for_startup().await
     }
 
-    pub(super) async fn load(key: ComponentKey, resolved: bool) -> Result<Prepared> {
+    pub(super) fn load(
+        key: ComponentKey,
+        resolved: bool,
+    ) -> Result<execution::WorkerResultReceiver<Prepared>> {
         let (result, ready) = worker_result_channel();
         let input = if resolved {
             Input::Resolved
@@ -90,7 +93,7 @@ impl ComponentLoader {
             Input::Path
         };
         Self::submit(Request::Load(LoadRequest { key, result }, input))?;
-        ready.wait_for_startup().await
+        Ok(ready)
     }
 
     fn start() -> Result<Self> {

@@ -1,9 +1,10 @@
 use mlua::prelude::*;
+use std::sync::{Arc, LazyLock};
 
 use super::args::parse_required_string;
 use super::config::parse_config_table;
 use crate::runtime::tarantool_wasm::{
-    tt_wasm_drop_module, tt_wasm_load_module, tt_wasm_precompile_component,
+    tt_wasm_drop_module, tt_wasm_load_module, tt_wasm_precompile_component, WasmConfig,
 };
 
 /// Load a WebAssembly component and return its unique identifier.
@@ -15,12 +16,17 @@ pub(super) async fn load(lua: Lua, args: LuaMultiValue) -> LuaResult<String> {
     let mut iter = args.into_iter();
     let path = parse_required_string(iter.next(), "expected path as string")?;
 
+    static DEFAULT: LazyLock<Arc<WasmConfig>> = LazyLock::new(Arc::default);
     let cfg = match iter.next() {
         Some(value) => {
-            let tbl: LuaTable = LuaTable::from_lua(value, &lua)?;
-            parse_config_table(Some(tbl))?
+            let tbl = LuaTable::from_lua(value, &lua)?;
+            if tbl.is_empty() && tbl.metatable().is_none() {
+                Arc::clone(&DEFAULT)
+            } else {
+                Arc::new(parse_config_table(Some(tbl))?)
+            }
         }
-        None => parse_config_table(None)?,
+        None => Arc::clone(&DEFAULT),
     };
 
     tt_wasm_load_module(path, cfg)
