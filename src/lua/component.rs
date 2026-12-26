@@ -3,6 +3,7 @@ use std::sync::{Arc, LazyLock};
 
 use super::args::parse_required_string;
 use super::config::parse_config_table;
+use super::task::Task;
 use crate::runtime::tarantool_wasm::{
     tt_wasm_drop_module, tt_wasm_load_module, tt_wasm_precompile_component, WasmConfig,
 };
@@ -56,9 +57,12 @@ pub(super) fn precompile(lua: &Lua, args: LuaMultiValue) -> LuaResult<bool> {
 }
 
 /// Drop a previously loaded module and free associated resources.
-pub(super) async fn drop(_: Lua, module_uid: String) -> LuaResult<bool> {
-    match tt_wasm_drop_module(module_uid).await {
-        Ok(()) => Ok(true),
-        Err(e) => Err(LuaError::runtime(e)),
-    }
+pub(super) fn drop(_: &Lua, module_uid: String) -> LuaResult<(Option<Task>, LuaValue)> {
+    let Some(workers) = tt_wasm_drop_module(module_uid).map_err(LuaError::runtime)? else {
+        return Ok((None, LuaValue::Boolean(true)));
+    };
+    Task::start(async move {
+        workers.close().await.map_err(LuaError::runtime)?;
+        Ok(LuaValue::Boolean(true))
+    })
 }
