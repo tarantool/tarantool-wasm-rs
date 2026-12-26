@@ -384,7 +384,42 @@ local function cancel_startup()
     assert(wasm.drop(module))
 end
 
-if arg[1] == 'join_from_callback' then
+local function cancel_cpu()
+    local ffi = require('ffi')
+    local module = wasm.load(fio.pathjoin(dir, 'lualib', 'wasm_component_test',
+        'cancel_run_test', 'cpu.wasm'))
+    local before = wasm.stats().instantiation.count
+    local process = wasm.pipe.spawn(module)
+    while wasm.stats().instantiation.count == before do fiber.sleep(0.001) end
+    -- The guest never yields. Deny creation of the epoch ticker only in
+    -- this child process. Other platforms still exercise CPU cancellation.
+    if ffi.os == 'Linux' and (ffi.arch == 'x64' or ffi.arch == 'arm64') then
+        ffi.cdef[[
+            struct test_rlimit { unsigned long cur, max; };
+            int getrlimit(int, struct test_rlimit *);
+            int setrlimit(int, const struct test_rlimit *);
+        ]]
+        local nproc = 6 -- RLIMIT_NPROC
+        local limit = ffi.new('struct test_rlimit[1]')
+        assert(ffi.C.getrlimit(nproc, limit) == 0)
+        local saved = limit[0].cur
+        limit[0].cur = 0
+        assert(ffi.C.setrlimit(nproc, limit) == 0)
+        assert(process:cancel())
+        limit[0].cur = saved
+        assert(ffi.C.setrlimit(nproc, limit) == 0)
+    else
+        assert(process:cancel())
+    end
+    local ok, err = pcall(process.join, process, {timeout_ms = 1000})
+    assert(not ok and tostring(err):find('canceled', 1, true), tostring(err))
+    assert(process:close())
+    assert(wasm.drop(module))
+end
+
+if arg[1] == 'cancel_cpu' then
+    cancel_cpu()
+elseif arg[1] == 'join_from_callback' then
     join_from_callback()
 elseif arg[1] == 'crossing_callbacks' then
     crossing_callbacks()

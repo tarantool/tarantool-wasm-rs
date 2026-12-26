@@ -189,16 +189,19 @@ impl Drop for PendingRun {
     }
 }
 
-/// Run a loaded module in a background thread, returning a join handle.
-pub async fn tt_wasm_run_module(
-    module_uid: String,
-    config: Option<WasmConfig>,
-) -> Result<WasmRunHandle> {
-    lifecycle::ensure_running()?;
-    let execution = ModuleExecution::get(&module_uid, config)?;
+pub(super) async fn start_command(
+    name: &str,
+    execution: ModuleExecution,
+    streams: Option<pipe::PipeWasiStreams>,
+    run: impl FnOnce(WasmFiber) -> Result<()> + Send + 'static,
+) -> Result<(JoinHandle<Result<()>>, WasmFiberCanceler)> {
     let (canceler_tx, canceler_rx) = worker_result_channel();
-    let handle = spawn_tt_thread("wasm".to_string(), move || {
-        let store = execution.init_store(store::StoreIo::Files(&|| canceler_tx.is_closed()))?;
+    let handle = spawn_tt_thread(name.to_string(), move || {
+        let cancelled = || canceler_tx.is_closed();
+        let store = execution.init_store(match streams {
+            Some(streams) => store::StoreIo::Pipe(streams),
+            None => store::StoreIo::Files(&cancelled),
+        })?;
         let fiber = WasmFiber::new(store, execution.instance_pre)?;
         if canceler_tx
             .send(Ok(PendingRun(Some(fiber.canceler()))))
@@ -206,7 +209,7 @@ pub async fn tt_wasm_run_module(
         {
             return Ok(());
         }
-        fiber.block_on()
+        run(fiber)
     })?;
     let mut pending = match canceler_rx.wait_for_startup().await {
         Ok(pending) => pending,
@@ -218,6 +221,17 @@ pub async fn tt_wasm_run_module(
     };
     lifecycle::ensure_running()?;
     let cancel_tx = pending.0.take().expect("new run has a canceler");
+    Ok((handle, cancel_tx))
+}
+
+/// Run a loaded module in a background thread, returning a join handle.
+pub async fn tt_wasm_run_module(
+    module_uid: String,
+    config: Option<WasmConfig>,
+) -> Result<WasmRunHandle> {
+    lifecycle::ensure_running()?;
+    let execution = ModuleExecution::get(&module_uid, config)?;
+    let (handle, cancel_tx) = start_command("wasm", execution, None, WasmFiber::block_on).await?;
     let run_id = runtime_state.next_run_uid.fetch_add(1, Ordering::Relaxed);
     let entry = Arc::new(WasmRunEntry {
         cancel_tx,

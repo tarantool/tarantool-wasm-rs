@@ -125,6 +125,18 @@ g.test_read_any_skips_busy_stderr = function(cg)
     t.assert(process:join({timeout_ms = 1000}))
 end
 
+g.test_cancel_pipe_spawn_before_publication = function(cg)
+    local before = wasm.stats().current.runs
+    local done = fiber.channel(1)
+    local worker = fiber.create(function() done:put({pcall(wasm.pipe.spawn, cg.module)}) end)
+    t.assert(done:is_empty(), 'pipe.spawn did not yield during startup')
+    worker:cancel()
+    local ok, err = unpack(assert(done:get(2)))
+    t.assert_not(ok)
+    t.assert_str_contains(tostring(err), 'cancel')
+    t.assert_equals(wasm.stats().current.runs, before)
+end
+
 g.test_read_any_drains_both_outputs = function(cg)
     wasm.drop(cg.module)
     cg.module = wasm.load(wasm_path, {

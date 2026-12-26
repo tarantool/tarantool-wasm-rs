@@ -127,7 +127,6 @@ pub(crate) struct WasmStates {
     pub(crate) ctx: WasiCtx,
     pub(crate) http: WasiHttpCtx,
     pub(crate) tls: WasiTlsCtx,
-    pub(crate) yielder: Option<mpsc::Sender<WasmFiberStatus>>,
     pub(crate) executor: Executor,
     pub(crate) tx_fiber: Option<Arc<TxFiber>>,
     pub(crate) tx_mode: TxMode,
@@ -211,7 +210,6 @@ impl WasmStates {
             ctx,
             http: WasiHttpCtx::new(),
             tls: WasiTlsCtxBuilder::new().build(),
-            yielder: None,
             executor: Executor::TxPush, // start outside the transaction
             tx_fiber: None,
             tx_mode: TxMode::None,
@@ -227,6 +225,7 @@ impl WasmStates {
 pub(crate) struct SyncWasmStates {
     pub(crate) state: Mutex<WasmStates>,
     pub(crate) limits: TrackingStoreLimits,
+    pub(crate) transactions_allowed: bool,
 }
 
 pub(crate) struct TrackingStoreLimits {
@@ -318,6 +317,7 @@ impl SyncWasmStates {
         Ok(SyncWasmStates {
             state: Mutex::new(WasmStates::new(config, io)?),
             limits,
+            transactions_allowed: false,
         })
     }
 
@@ -383,30 +383,6 @@ impl SyncWasmStates {
 
     pub(crate) fn leave_call(&mut self) {
         self.state.get_mut().unwrap().caller_chain.clear();
-    }
-
-    // Retained for the (now unused) task-rescheduling path: transactions used
-    // to migrate the guest onto TX via `yield_now`. The dedicated-fiber model
-    // in `crate::runtime::tx_fiber` no longer needs it.
-    #[allow(dead_code)]
-    pub(crate) async fn yield_now(&self) {
-        let maybe_yielder = {
-            let guard = self.state.lock().unwrap();
-            guard.yielder.clone()
-        };
-
-        if let Some(handle) = maybe_yielder {
-            let _ = handle.send(WasmFiberStatus::Suspended).await;
-            tokio::task::yield_now().await;
-        }
-    }
-
-    pub(crate) fn can_reschedule_to_tx(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .yielder
-            .is_some()
     }
 }
 

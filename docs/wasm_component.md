@@ -12,7 +12,7 @@ This document describes how the `run` function works (which calls `wasi:cli.run`
 
 The Lua fiber yields while the worker prepares the store and reads any
 configured `stdin` file. `wasm.run` returns a join handle once the worker
-publishes its cancellation channel. Cancelling the waiting fiber before
+publishes its cancellation handle. Cancelling the waiting fiber before
 registration requests cancellation as soon as the worker can process it.
 During startup, workers check for cancellation and shutdown while waiting
 for a named pipe writer, reading its input, or waiting for an output reader.
@@ -20,10 +20,12 @@ Once the guest starts, writes to redirected files retain blocking semantics.
 `wasm.join(handle)` yields in Lua until the worker finishes, then consumes
 the handle and joins the thread.
 
-If Lua calls `wasm.cancel(handle)`, the runtime latches a cancellation flag,
-sends a `Canceled` status, and starts a 2 ms engine epoch ticker while the
-guest task is active. At the next epoch checkpoint this Store traps; the
-`WasmFiber` reports `Canceled` and aborts the task. `wasm.cancel` joins the OS
+`wasm.cancel(handle)` records cancellation and requests a Tokio task abort.
+This wakes a task waiting on I/O. To interrupt a CPU-bound guest, the
+runtime immediately advances the engine epoch. If the task is still active,
+a helper thread repeats this every 2 ms in case the first tick coincided with
+a deadline update. At the next epoch checkpoint the cancelled store traps.
+`wasm.cancel` joins the OS
 worker before returning unless another fiber is already waiting on the handle.
 In that case, `wasm.cancel` requests cancellation and returns `true` immediately.
 The original waiter receives the worker result. A second `wasm.join` fails.
@@ -305,8 +307,8 @@ flowchart TD
         ST -- start --> TR[Tokio runtime & WasmFiber]
         TR -- instantiate --> RI[Command::instantiate_async]
         RI -- run --> RRun[wasi_cli_run.call_run]
-        RRun -->|yield| TX[tx_push to TX thread]
-        TX -->|resume| RRun
+        RRun -->|host call| TX[Dispatch to a Tarantool fiber]
+        TX -->|result| RRun
         RRun --> RDone[return result]
     end
 

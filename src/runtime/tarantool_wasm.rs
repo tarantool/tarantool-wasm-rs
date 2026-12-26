@@ -37,7 +37,7 @@ use anyhow::{anyhow, Context, Result};
 use lazy_static::lazy_static;
 use rmpv::Value as RmpvValue;
 use tarantool::{fiber, trigger::on_shutdown};
-use tokio::{runtime::Builder, sync::mpsc};
+use tokio::runtime::Builder;
 use wasmtime::{
     component::{
         types::ComponentItem, Component, ComponentExportIndex, HasData, Instance, InstancePre,

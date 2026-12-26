@@ -1,8 +1,6 @@
 mod queue;
 mod stdio;
 
-use std::sync::mpsc as std_mpsc;
-
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 
@@ -206,7 +204,7 @@ fn validate_capacity(capacity: usize) -> Result<()> {
     Ok(())
 }
 
-pub fn tt_wasm_pipe_spawn(
+pub async fn tt_wasm_pipe_spawn(
     module_uid: String,
     config: Option<WasmConfig>,
     capacity: usize,
@@ -218,50 +216,20 @@ pub fn tt_wasm_pipe_spawn(
     let (streams, endpoints) = bounded_stdio(capacity);
     let terminal = Arc::new(Mutex::new(None));
     let worker_terminal = Arc::clone(&terminal);
-    let (canceler_tx, canceler_rx) = std_mpsc::channel();
-    let handle = spawn_tt_thread("wasm-pipe".to_string(), move || {
-        let store = match execution.init_store(store::StoreIo::Pipe(streams)) {
-            Ok(state) => state,
-            Err(err) => {
-                let message = format!("{err:#}");
-                let _ = canceler_tx.send(Err(anyhow!(message.clone())));
-                return Err(anyhow!(message));
+    let (handle, cancel_tx) =
+        execution::start_command("wasm-pipe", execution, Some(streams), move |fiber| {
+            let result = fiber.block_on_status();
+            let mut terminal = worker_terminal.lock().unwrap();
+            if terminal.is_none() {
+                *terminal = Some(match &result {
+                    Ok(WasmFiberStatus::Canceled) => PipeTerminalResult::Canceled,
+                    Ok(WasmFiberStatus::Finished) => PipeTerminalResult::Success,
+                    Err(err) => PipeTerminalResult::GuestError(format!("{err:#}")),
+                });
             }
-        };
-        let fiber = WasmFiber::new(store, execution.instance_pre)?;
-        let _ = canceler_tx.send(Ok(fiber.canceler()));
-        let result = fiber.block_on_status();
-        let mut terminal = worker_terminal.lock().unwrap();
-        if terminal.is_none() {
-            *terminal = Some(match &result {
-                Ok(WasmFiberStatus::Canceled) => PipeTerminalResult::Canceled,
-                Ok(WasmFiberStatus::Finished) => PipeTerminalResult::Success,
-                Ok(WasmFiberStatus::Suspended) => PipeTerminalResult::RuntimeError(
-                    "pipe worker terminated while suspended".into(),
-                ),
-                Err(err) => PipeTerminalResult::GuestError(format!("{err:#}")),
-            });
-        }
-        result.map(|_| ())
-    })?;
-    let cancel_tx = match canceler_rx.recv() {
-        Ok(Ok(cancel_tx)) => cancel_tx,
-        Ok(Err(err)) => {
-            let _ = handle.join();
-            return Err(err);
-        }
-        Err(_) => {
-            return handle
-                .join()
-                .unwrap_or_else(|_| Err(anyhow!("pipe worker panicked")))
-                .and_then(|_| Err(anyhow!("failed to receive pipe cancel handle")))
-        }
-    };
-    if let Err(err) = lifecycle::ensure_running() {
-        cancel_tx.request();
-        let _ = handle.join();
-        return Err(err);
-    }
+            result.map(|_| ())
+        })
+        .await?;
     let pipe_id = runtime_state.next_run_uid.fetch_add(1, Ordering::Relaxed);
     let control = PipeControlBlock::new(pipe_id, handle, cancel_tx, endpoints, terminal);
     runtime_state
@@ -296,8 +264,9 @@ mod tests {
                 Some(PipeTerminalResult::GuestError("guest failed".into()));
             Ok(())
         });
-        let (cancel_sender, _cancel_rx) = tokio::sync::mpsc::channel(1);
-        let cancel_tx = WasmFiberCanceler::for_test(cancel_sender);
+        let rt = Builder::new_current_thread().build().unwrap();
+        let task = rt.spawn(std::future::pending::<()>());
+        let cancel_tx = WasmFiberCanceler::for_test(task.abort_handle());
         let control = PipeControlBlock::new(1, worker, cancel_tx, endpoints, terminal);
 
         for _ in 0..2 {
