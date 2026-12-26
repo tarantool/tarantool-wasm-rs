@@ -225,6 +225,32 @@ local function drop_interpreter()
     wasm.unregister_callback('drop-handler')
 end
 
+local function cancel_drop()
+    local module = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
+    local session = wasm.open_session(module)
+    local entered, release = fiber.channel(1), fiber.channel(1)
+    local called, dropped = fiber.channel(1), fiber.channel(1)
+    wasm.register_callback('command-handler', function()
+        entered:put(true)
+        return assert(release:get(5))
+    end)
+    fiber.create(function()
+        called:put(wasm.session_call(session, 'wasi:cli/run@0.2.12::run')[1])
+    end)
+    assert(entered:get(5))
+    local waits = wasm.stats().worker_wait.count
+    local closer = fiber.create(function() dropped:put({pcall(wasm.drop, module)}) end)
+    assert(dropped:is_empty() and wasm.stats().current.sessions == 0)
+    closer:cancel()
+    local ok, err = unpack(assert(dropped:get(5)))
+    assert(not ok and tostring(err):find('cancel', 1, true), tostring(err))
+    release:put(true)
+    assert(called:get(5))
+    -- Both the outstanding call and the detached join must finish.
+    while wasm.stats().worker_wait.count < waits + 2 do fiber.sleep(0.001) end
+    wasm.unregister_callback('command-handler')
+end
+
 local function drop_with_saved_proxy()
     local module = wasm.load(path, {interpreter = true})
     local proxy = wasm.bind(module)
@@ -728,6 +754,8 @@ elseif arg[1] == 'drop_interpreter' then
     drop_interpreter()
 elseif arg[1] == 'drop_during_open' then
     drop_during_open()
+elseif arg[1] == 'cancel_drop' then
+    cancel_drop()
 elseif arg[1] == 'drop_with_saved_proxy' then
     drop_with_saved_proxy()
 else

@@ -320,8 +320,14 @@ pub async fn tt_wasm_load_module(path: String, config: Arc<WasmConfig>) -> Resul
     Ok(uid)
 }
 
-/// Drop a previously loaded module, freeing associated resources.
-pub async fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
+#[must_use = "the unregistered workers still need to be closed"]
+pub struct CloseWorkers {
+    sessions: Vec<(String, Arc<WasmSession>)>,
+    interpreter: Option<Arc<SharedInterpreterEntry>>,
+}
+
+/// Unregister a module and return cleanup work only when it owns workers.
+pub fn tt_wasm_drop_module(module_uid: String) -> Result<Option<CloseWorkers>> {
     lifecycle::ensure_running()?;
     let chain = current_call_chain();
     let mode = {
@@ -371,7 +377,6 @@ pub async fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
 
         if previous == 1 {
             entry.state.close();
-            let path_key = entry.path_key.clone();
             {
                 let mut registry = runtime_state.shared_interpreters.write().unwrap();
                 if registry
@@ -382,18 +387,31 @@ pub async fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
                     registry.remove(&entry.path_key);
                 }
             }
-            interpreter_to_close = Some((path_key, entry));
+            interpreter_to_close = Some(entry);
         }
     }
 
-    // All these workers are already unregistered. Close every one even if
-    // an earlier close failed, and report the first error to the caller.
-    let mut result = Ok(());
-    for (session_handle, session) in sessions_to_close {
-        result = result.and(close_session_impl(&session_handle, session).await);
+    if sessions_to_close.is_empty() && interpreter_to_close.is_none() {
+        return Ok(None);
     }
-    if let Some((path_key, entry)) = interpreter_to_close {
-        result = result.and(close_interpreter_impl(&path_key, entry).await);
+
+    Ok(Some(CloseWorkers {
+        sessions: sessions_to_close,
+        interpreter: interpreter_to_close,
+    }))
+}
+
+impl CloseWorkers {
+    pub async fn close(self) -> Result<()> {
+        // All these workers are already unregistered. Close every one even if
+        // an earlier close failed, and report the first error to the caller.
+        let mut result = Ok(());
+        for (session_handle, session) in self.sessions {
+            result = result.and(close_session_impl(&session_handle, session).await);
+        }
+        if let Some(entry) = self.interpreter {
+            result = result.and(close_interpreter_impl(entry).await);
+        }
+        result
     }
-    result
 }

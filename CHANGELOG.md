@@ -65,8 +65,9 @@ Repeated loads reuse the cache comparison buffer and default settings.
 On Linux, the loader avoids a redundant open for symlinks. `wasm.bind`
 skips formatting export signatures.
 
-`wasm.drop` uses less memory when closing sessions. Uncontended pipe
-operations avoid allocating fiber channels.
+`wasm.drop` uses less memory when closing sessions and skips task
+allocation when no workers need to stop. Uncontended pipe operations
+avoid allocating fiber channels.
 
 ## 0.2.0
 

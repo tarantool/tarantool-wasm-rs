@@ -87,14 +87,11 @@ pub(super) enum InterpreterCommand {
     Close,
 }
 
-pub(super) async fn close_interpreter_impl(
-    path_key: &str,
-    entry: Arc<SharedInterpreterEntry>,
-) -> Result<()> {
+pub(super) async fn close_interpreter_impl(entry: Arc<SharedInterpreterEntry>) -> Result<()> {
     let _ = entry.cmd_tx.send(InterpreterCommand::Close);
     execution::join_closing_worker(&entry.join_handle)
         .await
-        .map_err(|err| anyhow!("interpreter `{path_key}` worker failed: {err}"))
+        .map_err(|err| anyhow!("interpreter `{}` worker failed: {err}", entry.path_key))
 }
 
 fn interpreter_entry_for_module(module_uid: &str) -> Result<Arc<SharedInterpreterEntry>> {

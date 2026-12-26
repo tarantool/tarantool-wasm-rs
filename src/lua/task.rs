@@ -16,9 +16,17 @@ pub(super) enum OnCancel {
 
 type Operation = Pin<Box<dyn Future<Output = LuaResult<LuaValue>>>>;
 
-struct Task(Option<Operation>);
+pub(super) struct Task(Option<Operation>);
 
 impl Task {
+    pub(super) fn start(
+        future: impl Future<Output = LuaResult<LuaValue>> + 'static,
+    ) -> LuaResult<(Option<Self>, LuaValue)> {
+        let mut task = Task(Some(Box::pin(future)));
+        let (ready, value) = task.poll()?;
+        Ok(((!ready).then_some(task), value))
+    }
+
     fn poll(&mut self) -> LuaResult<(bool, LuaValue)> {
         let future = self.0.as_mut().expect("only pending tasks can be polled");
         // Lua polls again after yielding. A queued wakeup could interrupt
@@ -64,10 +72,16 @@ where
     let start = lua.create_function(move |lua, args| {
         let future = start(lua.clone(), args);
         let lua = lua.clone();
-        let mut task = Task(Some(Box::pin(async move { future.await?.into_lua(&lua) })));
-        let (ready, value) = task.poll()?;
-        Ok(((!ready).then_some(task), value))
+        Task::start(async move { future.await?.into_lua(&lua) })
     })?;
+    wrap_start(lua, cancel, start)
+}
+
+pub(super) fn wrap_start(
+    lua: &Lua,
+    cancel: OnCancel,
+    start: LuaFunction,
+) -> LuaResult<LuaFunction> {
     let wrap: LuaFunction = lua.named_registry_value(CALL_WRAPPER_KEY)?;
     wrap.call((start, matches!(cancel, OnCancel::Abort)))
 }

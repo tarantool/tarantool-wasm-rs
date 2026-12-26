@@ -58,7 +58,10 @@ pub(crate) fn create_module(lua: &Lua) -> LuaResult<LuaTable> {
 
     module.set("load", task::wrap(lua, OnCancel::Abort, component::load)?)?;
     module.set("precompile", lua.create_function(component::precompile)?)?;
-    module.set("drop", task::wrap(lua, OnCancel::Finish, component::drop)?)?;
+    module.set(
+        "drop",
+        task::wrap_start(lua, OnCancel::Finish, lua.create_function(component::drop)?)?,
+    )?;
     module.set("stats", lua.create_function(stats::stats)?)?;
     module.set("pipe", pipe::create_pipe(lua)?)?;
 
