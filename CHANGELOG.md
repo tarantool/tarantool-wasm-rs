@@ -31,7 +31,8 @@ Interpreter recovery invalidates old resource handles.
 Cancelling a fiber skips queued `wasm.call` jobs and remaining
 `wasm.batch` items.
 
-`wasm.run` yields during startup.
+`wasm.run` and `wasm.pipe.spawn` yield during startup. Cancelling the
+waiting fiber requests cancellation of the command.
 
 Writes to guest stdin now report a closed pipe after the guest exits.
 `read_any` can drain one stream while another fiber reads the other.

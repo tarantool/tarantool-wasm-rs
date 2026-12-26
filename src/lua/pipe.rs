@@ -2,6 +2,7 @@ use mlua::prelude::*;
 
 use super::args::parse_required_string;
 use super::config::parse_config_table;
+use super::task::{self, OnCancel};
 use crate::runtime::tarantool_wasm::{
     tt_wasm_pipe_spawn, PipeStream, WasmPipeProcess, DEFAULT_PIPE_CAPACITY, MAX_PIPE_CAPACITY,
 };
@@ -106,12 +107,12 @@ impl LuaUserData for LuaPipeProcess {
     }
 }
 
-fn pipe_spawn(lua: &Lua, args: LuaMultiValue) -> LuaResult<LuaPipeProcess> {
+async fn pipe_spawn(lua: Lua, args: LuaMultiValue) -> LuaResult<LuaPipeProcess> {
     let mut iter = args.into_iter();
     let module_uid = parse_required_string(iter.next(), "expected module_uid as string")?;
     let cfg = match iter.next() {
         Some(value) if !matches!(value, LuaValue::Nil) => {
-            let table = LuaTable::from_lua(value, lua)?;
+            let table = LuaTable::from_lua(value, &lua)?;
             for key in [
                 "stdin",
                 "stdout",
@@ -131,7 +132,7 @@ fn pipe_spawn(lua: &Lua, args: LuaMultiValue) -> LuaResult<LuaPipeProcess> {
         _ => None,
     };
     let options = match iter.next() {
-        Some(value) if !matches!(value, LuaValue::Nil) => Some(LuaTable::from_lua(value, lua)?),
+        Some(value) if !matches!(value, LuaValue::Nil) => Some(LuaTable::from_lua(value, &lua)?),
         _ => None,
     };
     if iter.next().is_some() {
@@ -149,12 +150,13 @@ fn pipe_spawn(lua: &Lua, args: LuaMultiValue) -> LuaResult<LuaPipeProcess> {
         )));
     }
     tt_wasm_pipe_spawn(module_uid, cfg, capacity)
+        .await
         .map(LuaPipeProcess)
         .map_err(LuaError::runtime)
 }
 
 pub(super) fn create_pipe(lua: &Lua) -> LuaResult<LuaTable> {
     let pipe = lua.create_table()?;
-    pipe.set("spawn", lua.create_function(pipe_spawn)?)?;
+    pipe.set("spawn", task::wrap(lua, OnCancel::Abort, pipe_spawn)?)?;
     Ok(pipe)
 }

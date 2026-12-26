@@ -264,7 +264,8 @@ fallback.
 
 `wasm.pipe.spawn` creates a fresh `wasi:cli/run` instance and installs bounded
 binary pipes before the guest starts. It does not attach to an instance already
-started with `wasm.run`.
+started with `wasm.run`. The calling fiber yields during startup. Cancelling
+it before `spawn` returns also requests cancellation of the new worker.
 
 ```lua
 local wasm = require('wasm')
@@ -479,10 +480,10 @@ waiting, `cancel` requests cancellation and returns `true` immediately. The
 original waiter receives the result and consumes the handle. A concurrent
 `join` or any use of a consumed handle raises an error.
 
-Guest transaction begin is supported only during `wasm.run`, where execution
-can move onto the Tarantool TX thread until commit or rollback. Isolated calls,
-sessions, and interpreter calls reject transaction begin because they cannot
-preserve a Tarantool fiber transaction across host calls.
+`wasm.run` and `wasm.pipe.spawn` support guest transactions. A dedicated
+Tarantool fiber owns each transaction and executes its host calls until
+commit or rollback. The guest stays on its worker thread. Isolated calls,
+sessions and interpreter calls reject transaction begin.
 
 ## Configuration
 

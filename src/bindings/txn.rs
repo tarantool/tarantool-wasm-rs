@@ -39,9 +39,9 @@ impl transaction::Host for SyncWasmStates {
     }
 
     async fn begin(&mut self) -> Result<(), BoxError> {
-        if !self.can_reschedule_to_tx() {
+        if !self.transactions_allowed {
             return Err(illegal_params(
-                "transactions require a reschedulable wasm.run execution",
+                "transactions require wasm.run or wasm.pipe.spawn",
             ));
         }
         if let Err(err) = self.begin_tx() {

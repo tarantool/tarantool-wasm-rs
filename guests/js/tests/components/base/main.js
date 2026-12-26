@@ -266,7 +266,8 @@ const cases = {
   },
   transactionRejected() {
     const error = raises(TarantoolError, () => box.txn.begin());
-    assert(error.message.includes('reschedulable wasm.run'));
+    assert(error.message.includes('wasm.run'), error.message);
+    assert(error.message.includes('wasm.pipe.spawn'), error.message);
   },
   transactions() {
     assert(box.txn.id === null);
