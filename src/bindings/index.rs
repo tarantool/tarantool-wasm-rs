@@ -140,17 +140,19 @@ impl Drop for IndexIteratorImpl {
     }
 }
 
-#[derive(Clone, Copy)]
-struct SendPtr<T>(*mut T);
-
-impl<T> SendPtr<T> {
-    fn get(self) -> *mut T {
-        self.0
+impl IndexIteratorImpl {
+    fn next_tuple(&mut self) -> Result<Option<OwnedTuple>, BoxError> {
+        debug_assert_tx_thread();
+        let iter = self
+            .inner
+            .as_mut()
+            .ok_or_else(|| unknown_error("index iterator is no longer available"))?;
+        // tarantool::IndexIterator reports both EOF and errors as None.
+        // Only diagnostics from this next() call can distinguish them.
+        tarantool::error::clear_error();
+        lookup_result(iter.next()).map(|tuple| tuple.map(OwnedTuple::from))
     }
 }
-
-// SAFETY: this wrapper only transports a pointer to the TX thread.
-unsafe impl<T> Send for SendPtr<T> {}
 
 impl index::HostIterator for SyncWasmStates {
     async fn new(
@@ -165,20 +167,16 @@ impl index::HostIterator for SyncWasmStates {
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let key = key.on_tx()?;
-                let key = RawBytes::new(key);
                 native_index(index)
-                    .select(mode, key)
+                    .select(mode, RawBytes::new(key.on_tx()?))
                     .map(|inner| IndexIteratorImpl { inner: Some(inner) })
                     .map_err(map_tarantool_error)
             })
             .await?;
 
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        guard
+        self.state
+            .get_mut()
+            .unwrap_or_else(|poison| poison.into_inner())
             .table
             .push(iter)
             .map_err(|err| unknown_error(format!("resource table error: {err}")))
@@ -188,45 +186,19 @@ impl index::HostIterator for SyncWasmStates {
         &mut self,
         self_: Resource<index::Iterator>,
     ) -> Result<Option<BoxTuple>, BoxError> {
-        let iter_ptr = {
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            let iter = guard
-                .table
-                .get_mut(&self_)
-                .map_err(|err| unknown_error(format!("resource error: {err}")))?;
-            SendPtr(iter as *mut IndexIteratorImpl)
-        };
-        let ptr = self
-            .executor()
-            .execute(move || {
-                debug_assert_tx_thread();
-                // SAFETY: Wasmtime serializes host resource calls and the
-                // resource table cannot be mutated while this call is pending.
-                let iter = unsafe { &mut *iter_ptr.get() };
-                tarantool::error::clear_error();
-                lookup_result(
-                    iter.inner
-                        .as_mut()
-                        .expect("live iterator has an inner value")
-                        .next()
-                        .map(OwnedTuple::from),
-                )
-            })
-            .await?;
-        ptr.map(|ptr| self.register_tuple(ptr)).transpose()
+        let tuple = self
+            .with_iterator(&self_, IndexIteratorImpl::next_tuple)
+            .await??;
+        tuple.map(|tuple| self.register_tuple(tuple)).transpose()
     }
 
     async fn drop(&mut self, self_: Resource<index::Iterator>) -> Result<(), wasmtime::Error> {
-        let iter = {
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            guard.table.delete(self_)?
-        };
+        let iter = self
+            .state
+            .get_mut()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .table
+            .delete(self_)?;
         self.executor()
             .execute(move || {
                 debug_assert_tx_thread();

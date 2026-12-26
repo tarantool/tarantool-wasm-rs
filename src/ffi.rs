@@ -201,8 +201,6 @@ pub mod tuple {
             size: usize,
         ) -> isize;
 
-        pub fn box_tuple_ref(tuple: *mut BoxTupleT) -> i32;
-
         pub fn box_tuple_unref(tuple: *mut BoxTupleT);
 
         pub fn box_tuple_field_count(tuple: *mut BoxTupleT) -> u32;

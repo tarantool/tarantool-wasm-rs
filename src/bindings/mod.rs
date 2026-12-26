@@ -38,11 +38,13 @@ pub struct LuaCallbackHandler {
 
 /// Wrapper implementing the `iterator` interface for Tarantool's index
 /// iterators.
+#[derive(Default)]
 pub struct IndexIteratorImpl {
     inner: Option<::tarantool::index::IndexIterator>,
 }
 
 /// Wrapper around a raw pointer implementing the `tuple-iterator` interface.
+#[derive(Default)]
 pub struct TupleIteratorImpl {
     iter: *mut ffi::types::BoxTupleIteratorT,
     tuple: *mut ffi::types::BoxTupleT,

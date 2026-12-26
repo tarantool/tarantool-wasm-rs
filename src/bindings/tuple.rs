@@ -324,93 +324,53 @@ impl Drop for TupleIteratorImpl {
         if self.iter.is_null() {
             return;
         }
-        let iter = SendPtr(std::mem::replace(&mut self.iter, std::ptr::null_mut()));
-        let tuple = SendPtr(std::mem::replace(&mut self.tuple, std::ptr::null_mut()));
+        let iter = self.iter as usize;
         run_on_tx_detached(move || unsafe {
-            debug_assert_tx_thread();
-            ffi::tuple::box_tuple_iterator_free(iter.get());
-            ffi::tuple::box_tuple_unref(tuple.get());
+            ffi::tuple::box_tuple_iterator_free(iter as *mut _);
         });
     }
 }
 
-#[derive(Clone, Copy)]
-struct SendPtr<T>(*mut T);
-
-impl<T> SendPtr<T> {
-    fn get(self) -> *mut T {
-        self.0
-    }
-}
-
-// SAFETY: this wrapper only transports a pointer to the TX thread.
-unsafe impl<T> Send for SendPtr<T> {}
-
 impl box_tuple::HostIterator for SyncWasmStates {
     async fn new(&mut self, tuple: BoxTuple) -> Result<Resource<TupleIteratorImpl>, BoxError> {
         let tuple = self.tuple_ptr(tuple)?;
-        let (iter, tuple) = self
+        let iterator = self
             .executor()
             .execute(move || {
                 debug_assert_tx_thread();
+                // box_tuple_iterator holds its own tuple reference until iterator_free.
                 let iter = unsafe { ffi::tuple::box_tuple_iterator(tuple as *mut _) };
                 if iter.is_null() {
                     return Err(handle_tarantool_error());
                 }
-                let rc = unsafe { ffi::tuple::box_tuple_ref(tuple as *mut _) };
-                if rc != 0 {
-                    unsafe { ffi::tuple::box_tuple_iterator_free(iter) };
-                    return Err(handle_tarantool_error());
-                }
-                Ok((SendPtr(iter), SendPtr(tuple as *mut _)))
+                Ok(TupleIteratorImpl {
+                    iter,
+                    tuple: tuple as *mut _,
+                })
             })
             .await?;
-
-        let iterator = TupleIteratorImpl {
-            iter: iter.get(),
-            tuple: tuple.get(),
-        };
-        let mut guard = self.state.lock().map_err(|_| state_lock_poisoned())?;
-        guard
+        self.state
+            .get_mut()
+            .map_err(|_| state_lock_poisoned())?
             .table
             .push(iterator)
             .map_err(|err| unknown_error(err.to_string()))
     }
 
     async fn position(&mut self, self_: Resource<box_tuple::Iterator>) -> wasmtime::Result<u32> {
-        let ptr = {
-            let mut guard = self
-                .state
-                .lock()
-                .map_err(|_| wasmtime::Error::msg("state lock poisoned"))?;
-            let iter = guard.table.get_mut(&self_)?;
-            SendPtr(iter.iter)
-        };
-        Ok(self
-            .executor()
-            .execute(move || {
-                debug_assert_tx_thread();
-                unsafe { ffi::tuple::box_tuple_position(ptr.get()) }
-            })
-            .await)
+        self.with_iterator(&self_, |it| unsafe {
+            ffi::tuple::box_tuple_position(it.iter)
+        })
+        .await
+        .map_err(|err| wasmtime::Error::msg(err.message))
     }
 
     async fn rewind(&mut self, self_: Resource<box_tuple::Iterator>) -> wasmtime::Result<()> {
-        let ptr = {
-            let mut guard = self
-                .state
-                .lock()
-                .map_err(|_| wasmtime::Error::msg("state lock poisoned"))?;
-            let iter = guard.table.get_mut(&self_)?;
-            SendPtr(iter.iter)
-        };
-        self.executor()
-            .execute(move || {
-                debug_assert_tx_thread();
-                unsafe { ffi::tuple::box_tuple_rewind(ptr.get()) };
-            })
-            .await;
-        Ok(())
+        self.with_iterator(&self_, |it| unsafe {
+            ffi::tuple::box_tuple_rewind(it.iter)
+        })
+        .await
+        .map_err(|err| wasmtime::Error::msg(err.message))
     }
 
     async fn seek(
@@ -418,69 +378,40 @@ impl box_tuple::HostIterator for SyncWasmStates {
         self_: Resource<box_tuple::Iterator>,
         pos: u32,
     ) -> Result<Option<TupleField>, BoxError> {
-        let (ptr, tuple) = {
-            let mut guard = self.state.lock().map_err(|_| state_lock_poisoned())?;
-            let iter = guard
-                .table
-                .get_mut(&self_)
-                .map_err(|err| unknown_error(err.to_string()))?;
-            (SendPtr(iter.iter), SendPtr(iter.tuple))
-        };
-        self.executor()
-            .execute(move || {
-                debug_assert_tx_thread();
-                let field = unsafe { ffi::tuple::box_tuple_seek(ptr.get(), pos) };
-                if field.is_null() {
-                    Ok(None)
-                } else {
-                    copy_msgpack_value(tuple.get() as u64, field as *const u8).map(Some)
-                }
-            })
-            .await
+        self.with_iterator(&self_, move |it| {
+            let field = unsafe { ffi::tuple::box_tuple_seek(it.iter, pos) };
+            if field.is_null() {
+                Ok(None)
+            } else {
+                copy_msgpack_value(it.tuple as u64, field.cast()).map(Some)
+            }
+        })
+        .await?
     }
 
     async fn next(
         &mut self,
         self_: Resource<box_tuple::Iterator>,
     ) -> Result<Option<TupleField>, BoxError> {
-        let (ptr, tuple) = {
-            let mut guard = self.state.lock().map_err(|_| state_lock_poisoned())?;
-            let iter = guard
-                .table
-                .get_mut(&self_)
-                .map_err(|err| unknown_error(err.to_string()))?;
-            (SendPtr(iter.iter), SendPtr(iter.tuple))
-        };
-        self.executor()
-            .execute(move || {
-                debug_assert_tx_thread();
-                let field = unsafe { ffi::tuple::box_tuple_next(ptr.get()) };
-                if field.is_null() {
-                    Ok(None)
-                } else {
-                    copy_msgpack_value(tuple.get() as u64, field as *const u8).map(Some)
-                }
-            })
-            .await
+        self.with_iterator(&self_, |it| {
+            let field = unsafe { ffi::tuple::box_tuple_next(it.iter) };
+            if field.is_null() {
+                Ok(None)
+            } else {
+                copy_msgpack_value(it.tuple as u64, field.cast()).map(Some)
+            }
+        })
+        .await?
     }
 
-    async fn drop(&mut self, self_: Resource<box_tuple::Iterator>) -> Result<(), wasmtime::Error> {
-        let mut iter = {
-            let mut guard = self
-                .state
-                .lock()
-                .map_err(|_| wasmtime::Error::msg("state lock poisoned"))?;
-            guard.table.delete(self_)?
-        };
-        let iter_ptr = SendPtr(std::mem::replace(&mut iter.iter, std::ptr::null_mut()));
-        let tuple_ptr = SendPtr(std::mem::replace(&mut iter.tuple, std::ptr::null_mut()));
-        self.executor()
-            .execute(move || unsafe {
-                debug_assert_tx_thread();
-                ffi::tuple::box_tuple_iterator_free(iter_ptr.get());
-                ffi::tuple::box_tuple_unref(tuple_ptr.get());
-            })
-            .await;
+    async fn drop(&mut self, self_: Resource<box_tuple::Iterator>) -> wasmtime::Result<()> {
+        let iter = self
+            .state
+            .get_mut()
+            .map_err(|_| wasmtime::Error::msg("state lock poisoned"))?
+            .table
+            .delete(self_)?;
+        self.executor().execute(move || drop(iter)).await;
         Ok(())
     }
 }

@@ -73,6 +73,9 @@ Guests now receive the original Tarantool error type in `error-type`.
 Cancelling a database call no longer leaks or prematurely releases
 tuples, tuple formats or key definitions.
 
+Fixed a possible crash when cancelling a guest during an index or tuple
+iterator operation.
+
 ### Performance
 
 Wasmtime engines initialize on demand. Stateless workers start in

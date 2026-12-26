@@ -56,9 +56,10 @@ It releases the table before replying so the worker can mutate it again.
 
 Index and tuple iterators are `Send` only as opaque transport objects. Their
 pointers are never dereferenced on a worker thread, host resource calls are
-serialized, and their finalizers run on TX. If a guest does not explicitly
-drop a resource, destruction of the Wasmtime resource table queues its
-non-yielding finalizer back to TX. This is the safety condition for the narrow
+serialized, and their finalizers run on TX. While a call is pending, the TX
+job owns the iterator. If cancellation discards the reply, its destructor
+still runs. Destroying the Wasmtime resource table queues finalizers for
+any remaining resources on TX. These guarantees allow the narrow
 `unsafe impl Send` declarations.
 
 ## Operations allowed outside TX
