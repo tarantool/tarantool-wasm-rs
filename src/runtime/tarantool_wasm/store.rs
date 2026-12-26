@@ -1,3 +1,5 @@
+mod stdio;
+
 use super::*;
 use crate::bindings::handles::NativeHandles;
 use crate::runtime::tx_fiber::TxFiber;
@@ -95,60 +97,18 @@ pub(crate) struct WasmStates {
     caller_chain: CallChain,
 }
 
+pub(super) enum StoreIo<'a> {
+    Files(&'a dyn Fn() -> bool),
+    Pipe(super::pipe::PipeWasiStreams),
+}
+
 impl WasmStates {
-    pub fn new(config: WasmConfig) -> Result<Self> {
-        Self::new_inner(config, None)
-    }
-
-    pub(crate) fn new_with_pipe(
-        config: WasmConfig,
-        streams: super::pipe::PipeWasiStreams,
-    ) -> Result<Self> {
-        Self::new_inner(config, Some(streams))
-    }
-
-    fn new_inner(
-        config: WasmConfig,
-        streams: Option<super::pipe::PipeWasiStreams>,
-    ) -> Result<Self> {
+    fn new(config: &WasmConfig, io: StoreIo<'_>) -> Result<Self> {
         let table = ResourceTable::new();
         let mut builder = WasiCtxBuilder::new();
-        let has_pipe_streams = streams.is_some();
-
-        if let Some(streams) = streams {
-            streams.install(&mut builder);
-        } else if let Some(path) = &config.stdin {
-            let bytes = std::fs::read(path)
-                .with_context(|| format!("failed to read stdin from `{path}`"))?;
-            builder.stdin(MemoryInputPipe::new(bytes));
-        } else if config.inherit_stdin {
-            builder.inherit_stdin();
-        }
-
-        if !has_pipe_streams {
-            if let Some(path) = &config.stdout {
-                let file = OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(path)
-                    .with_context(|| format!("failed to open stdout file `{path}`"))?;
-                builder.stdout(OutputFile::new(file));
-            } else if config.inherit_stdout {
-                builder.inherit_stdout();
-            }
-
-            if let Some(path) = &config.stderr {
-                let file = OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(path)
-                    .with_context(|| format!("failed to open stderr file `{path}`"))?;
-                builder.stderr(OutputFile::new(file));
-            } else if config.inherit_stderr {
-                builder.inherit_stderr();
-            }
+        match io {
+            StoreIo::Files(cancelled) => stdio::install(&mut builder, config, cancelled)?,
+            StoreIo::Pipe(streams) => streams.install(&mut builder),
         }
         if config.inherit_env {
             builder.inherit_env();
@@ -319,31 +279,14 @@ impl ResourceLimiter for TrackingStoreLimits {
 }
 
 impl SyncWasmStates {
-    pub(crate) fn new(config: WasmConfig) -> Result<Self> {
-        Self::new_inner(config, None)
-    }
-
-    pub(crate) fn new_with_pipe(
-        config: WasmConfig,
-        streams: super::pipe::PipeWasiStreams,
-    ) -> Result<Self> {
-        Self::new_inner(config, Some(streams))
-    }
-
-    fn new_inner(
-        config: WasmConfig,
-        streams: Option<super::pipe::PipeWasiStreams>,
-    ) -> Result<Self> {
+    fn new(config: &WasmConfig, io: StoreIo<'_>) -> Result<Self> {
         let mut builder = StoreLimitsBuilder::new();
         if let Some(limit) = config.memory_limit {
             builder = builder.memory_size(limit);
         }
         let limits = TrackingStoreLimits::new(builder.build());
         Ok(SyncWasmStates {
-            state: Mutex::new(match streams {
-                Some(streams) => WasmStates::new_with_pipe(config, streams)?,
-                None => WasmStates::new(config)?,
-            }),
+            state: Mutex::new(WasmStates::new(config, io)?),
             limits,
         })
     }
@@ -476,10 +419,11 @@ pub(super) fn init_store(
     engine: &Engine,
     config: &WasmConfig,
     with_fuel: bool,
+    io: StoreIo<'_>,
 ) -> Result<Store<SyncWasmStates>> {
     let started = std::time::Instant::now();
     let result = (|| {
-        let wasi_view = SyncWasmStates::new(config.clone())?;
+        let wasi_view = SyncWasmStates::new(config, io)?;
         let mut store = Store::new(engine, wasi_view);
         store.limiter(|state| &mut state.limits);
         if with_fuel {

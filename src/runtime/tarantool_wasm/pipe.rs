@@ -163,6 +163,10 @@ impl WasmPipeProcess {
         self.control.cancel();
     }
 
+    pub(crate) fn check_wait(&self) -> Result<()> {
+        reentrancy::check_worker_wait(&self.control.join, "pipe process")
+    }
+
     pub(crate) fn try_join(&self, close: bool) -> Result<bool> {
         if !self.control.is_finished() {
             return Ok(false);
@@ -237,7 +241,7 @@ pub fn tt_wasm_pipe_spawn(
         } else {
             &runtime_state.engine
         };
-        let wasi_view = match SyncWasmStates::new_with_pipe(cfg.clone(), streams) {
+        let store = match init_store(engine, &cfg, fuel, store::StoreIo::Pipe(streams)) {
             Ok(state) => state,
             Err(err) => {
                 let message = format!("{err:#}");
@@ -245,12 +249,6 @@ pub fn tt_wasm_pipe_spawn(
                 return Err(anyhow!(message));
             }
         };
-        let mut store = Store::new(engine, wasi_view);
-        store.limiter(|state| &mut state.limits);
-        if fuel {
-            let _ = store.set_fuel(cfg.max_instructions.unwrap_or(u64::MAX));
-        }
-        crate::runtime::wasm_fiber::configure_epoch_deadline(&mut store, None);
         let fiber = WasmFiber::new(store, instance_pre)?;
         let _ = canceler_tx.send(Ok(fiber.canceler()));
         let result = fiber.block_on_status();

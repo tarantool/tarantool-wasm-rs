@@ -2,21 +2,24 @@ use super::*;
 
 pub(crate) type CallChain = Vec<ThreadId>;
 
-lazy_static! {
-    static ref ACTIVE_CALL_CHAINS: Mutex<HashMap<fiber::FiberId, CallChain>> =
-        Mutex::new(HashMap::new());
+thread_local! {
+    static ACTIVE_CALL_CHAINS: std::cell::RefCell<HashMap<fiber::FiberId, CallChain>> =
+        std::cell::RefCell::default();
 }
 
 pub(super) fn current_call_chain() -> CallChain {
     debug_assert_tx_thread();
     let fiber_id = fiber::id();
-    let chain = ACTIVE_CALL_CHAINS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .get(&fiber_id)
-        .cloned()
-        .unwrap_or_default();
-    chain
+    ACTIVE_CALL_CHAINS.with_borrow(|active| active.get(&fiber_id).cloned().unwrap_or_default())
+}
+
+// Two independent callbacks can wait on each other without either local
+// chain containing a cycle. Only nested calls need to skip busy workers.
+pub(super) fn target_is_active(chain: &[ThreadId], target: ThreadId) -> bool {
+    !chain.is_empty()
+        && (chain.contains(&target)
+            || ACTIVE_CALL_CHAINS
+                .with_borrow(|active| active.values().any(|other| other.last() == Some(&target))))
 }
 
 pub(super) fn ensure_target_not_active(target: ThreadId, description: &str) -> Result<CallChain> {
@@ -25,8 +28,21 @@ pub(super) fn ensure_target_not_active(target: ThreadId, description: &str) -> R
     Ok(chain)
 }
 
+pub(super) fn check_worker_wait(
+    worker: &Mutex<Option<JoinHandle<Result<()>>>>,
+    description: &str,
+) -> Result<()> {
+    let chain = current_call_chain();
+    if !chain.is_empty() {
+        if let Some(handle) = worker.lock().unwrap().as_ref() {
+            check_target(&chain, handle.thread().id(), description)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_target(chain: &[ThreadId], target: ThreadId, description: &str) -> Result<()> {
-    if chain.contains(&target) {
+    if target_is_active(chain, target) {
         let mut cycle = chain.iter().map(|id| format!("{id:?}")).collect::<Vec<_>>();
         cycle.push(format!("{target:?}"));
         return Err(anyhow!(
@@ -44,24 +60,20 @@ pub(crate) struct ActiveCallChainGuard {
 
 impl Drop for ActiveCallChainGuard {
     fn drop(&mut self) {
-        let mut active = ACTIVE_CALL_CHAINS
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        if let Some(previous) = self.previous.take() {
-            active.insert(self.fiber_id, previous);
-        } else {
-            active.remove(&self.fiber_id);
-        }
+        ACTIVE_CALL_CHAINS.with_borrow_mut(|active| {
+            if let Some(previous) = self.previous.take() {
+                active.insert(self.fiber_id, previous);
+            } else {
+                active.remove(&self.fiber_id);
+            }
+        });
     }
 }
 
 pub(crate) fn install_call_chain(chain: CallChain) -> ActiveCallChainGuard {
     debug_assert_tx_thread();
     let fiber_id = fiber::id();
-    let previous = ACTIVE_CALL_CHAINS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .insert(fiber_id, chain);
+    let previous = ACTIVE_CALL_CHAINS.with_borrow_mut(|active| active.insert(fiber_id, chain));
     ActiveCallChainGuard { fiber_id, previous }
 }
 
@@ -78,6 +90,21 @@ mod tests {
             let err = check_target(&chain, worker, "session").unwrap_err();
             assert!(err.to_string().contains("reentrant WASM call rejected"));
         }
+    }
+
+    #[test]
+    fn only_nested_waiters_skip_a_parallel_callback() {
+        let caller = thread::current().id();
+        let target = thread::spawn(|| thread::current().id()).join().unwrap();
+        ACTIVE_CALL_CHAINS.with_borrow_mut(|active| active.insert(1, vec![target]));
+        let guard = ActiveCallChainGuard {
+            fiber_id: 1,
+            previous: None,
+        };
+        assert!(target_is_active(&[caller], target));
+        assert!(!target_is_active(&[], target));
+        drop(guard);
+        assert!(!target_is_active(&[caller], target));
     }
 
     #[test]

@@ -55,6 +55,20 @@ g.test_large_integers_round_trip_without_rounding = function(cg)
     t.assert(wasm.close_session(session))
 end
 
+g.test_batch_selectors_and_errors = function(cg)
+    cg.module = wasm.load(fio.pathjoin(utils.get_test_dir(), 'lualib',
+        'wasm_component_test', 'component_exports_test', 'adder.wasm'))
+    local session = wasm.open_session(cg.module)
+    local calls = {{'t-string', 'abc'}, {'docs:adder/nums@0.1.0::t-bool', false}}
+    t.assert_equals(wasm.batch(cg.module, calls), {'abc', false})
+    t.assert_equals(wasm.session_batch(session, calls), {'abc', false})
+    t.assert_error_msg_contains('each call must be table', wasm.batch, cg.module, {42})
+    t.assert_error_msg_contains('function name string', wasm.batch, cg.module, {{false}})
+    t.assert_error_msg_contains('call function name must be a string',
+        wasm.session_batch, session, {{false}})
+    t.assert(wasm.close_session(session))
+end
+
 g.test_bound_and_explicit_sessions_keep_independent_state = function(cg)
     local path = fio.pathjoin(utils.get_test_dir(), 'lualib', 'wasm_component_test',
                               'session_test', 'adder.wasm')

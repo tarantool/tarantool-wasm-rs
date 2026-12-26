@@ -468,8 +468,11 @@ local handle = wasm.run(module)
 wasm.cancel(handle)
 ```
 
-Both `join` and `cancel` consume the handle. Calling either operation again on
-the same handle raises an error.
+A single fiber can wait on a handle. Normally, `join` and `cancel` wait for
+the worker to finish and consume the handle. If another fiber is already
+waiting, `cancel` requests cancellation and returns `true` immediately. The
+original waiter receives the result and consumes the handle. A concurrent
+`join` or any use of a consumed handle raises an error.
 
 Guest transaction begin is supported only during `wasm.run`, where execution
 can move onto the Tarantool TX thread until commit or rollback. Isolated calls,

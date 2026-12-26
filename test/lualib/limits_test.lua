@@ -26,6 +26,14 @@ g.test_mem_size_no_limit = function(cg)
     t.assert(ok)
 end
 
+g.test_fuel_override_requires_a_fuel_enabled_module = function(cg)
+    for _, start in ipairs({wasm.run, wasm.open_session, wasm.pipe.spawn}) do
+        local ok, err = pcall(start, cg.unlimited_module, {max_instructions = 1000})
+        t.assert_not(ok)
+        t.assert_str_contains(tostring(err), 'loaded without fuel support')
+    end
+end
+
 g.test_fuel_limit = function(cg)
     local before = wasm.stats()
     local m = wasm.load(path, { max_instructions = 50000000 })

@@ -4,14 +4,19 @@ This document describes how the `run` function works (which calls `wasi:cli.run`
 
 ## Running a Module with `run`
 
-1. A Lua script calls `wasm.run(module_uid)` from the `wasm` module (see `src/lua/api.rs`).
+1. A Lua script calls `wasm.run(module_uid)` from the `wasm` module (see `src/lua/calls.rs`).
 2. The `run` function invokes `tt_wasm_run_module`, which creates a separate OS thread and launches a `WasmFiber` within it.
 3. `WasmFiber` sets up a `tokio` runtime and asynchronously instantiates the component using `wasmtime_wasi::p2::bindings::Command`.
 4. Once initialized, it calls `wasi_cli_run().call_run` on the instance, which triggers execution of the WASM module logic.
 5. While the module is running, any tasks that require interaction with Tarantool are forwarded to the TX thread using `tx_push`/`tx_flush`.
 
-`wasm.run` returns a join handle as soon as the worker has published its
-cancellation channel; it does not wait for component execution to finish.
+The Lua fiber yields while the worker prepares the store and reads any
+configured `stdin` file. `wasm.run` returns a join handle once the worker
+publishes its cancellation channel. Cancelling the waiting fiber before
+registration requests cancellation as soon as the worker can process it.
+During startup, workers check for cancellation and shutdown while waiting
+for a named pipe writer, reading its input, or waiting for an output reader.
+Once the guest starts, writes to redirected files retain blocking semantics.
 `wasm.join(handle)` yields in Lua until the worker finishes, then consumes
 the handle and joins the thread.
 
@@ -19,7 +24,11 @@ If Lua calls `wasm.cancel(handle)`, the runtime latches a cancellation flag,
 sends a `Canceled` status, and starts a 2 ms engine epoch ticker while the
 guest task is active. At the next epoch checkpoint this Store traps; the
 `WasmFiber` reports `Canceled` and aborts the task. `wasm.cancel` joins the OS
-worker before returning. Cancellation cannot preempt a blocking host call or
+worker before returning unless another fiber is already waiting on the handle.
+In that case, `wasm.cancel` requests cancellation and returns `true` immediately.
+The original waiter receives the worker result. A second `wasm.join` fails.
+
+Cancellation cannot preempt a blocking host call or
 native code, and OS scheduling gives no strict wall-clock upper bound. Every
 other Store sharing the Engine rearms its deadline on these ticks. Stores
 created for sessions, interpreters, and stateless calls use the same callback;
@@ -38,12 +47,12 @@ To invoke an exported function, use `wasm.call(module_uid, func, ...)`:
 1. The runtime submits the call to a bounded pool of persistent stateless workers.
 2. The selected worker reuses its OS thread and Tokio runtime, but creates a fresh `Store` and component instance for the call.
 3. The export is located by name, arguments and results are converted to/from MsgPack, and `call_async` is executed.
-4. The worker publishes the result and sets a readiness flag. The Lua fiber checks the flag between yields, so no queued wakeup can interrupt its next wait.
+4. The worker sends the result through a one-shot channel. Lua polls the pending operation between yields so a queued wakeup cannot interrupt the next wait.
 
 The pool is created lazily, uses between 2 and 32 workers according to
 available parallelism, and has a bounded queue of 32 jobs per worker. A nested
-call cannot be dispatched to a worker already present in its active call
-chain. If all eligible queues are full, the call returns an explicit
+call skips workers in its active call chain and workers waiting for other
+callbacks. If all eligible queues are full, the call returns an explicit
 backpressure error instead of growing an unbounded queue or deadlocking.
 
 Loaded components are compiled once and cached by canonical path, source

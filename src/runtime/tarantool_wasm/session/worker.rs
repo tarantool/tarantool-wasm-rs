@@ -22,7 +22,12 @@ pub(super) fn run_session_worker(
     } else {
         &runtime_state.engine
     };
-    let mut store = match init_store(engine, &config, with_fuel) {
+    let mut store = match init_store(
+        engine,
+        &config,
+        with_fuel,
+        store::StoreIo::Files(&|| ready_tx.is_closed()),
+    ) {
         Ok(store) => store,
         Err(err) => {
             let init_error =

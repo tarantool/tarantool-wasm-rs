@@ -2,18 +2,21 @@ use mlua::prelude::*;
 use mlua::Value;
 
 use super::args::parse_required_string;
+use super::task::{self, OnCancel};
 use crate::runtime::convert::{from_rmpv, msgpack_bytes_to_rmpv, rmpv_to_msgpack_bytes, to_rmpv};
 use crate::runtime::tarantool_wasm::{
     tt_wasm_interpreter_call, tt_wasm_interpreter_exec, tt_wasm_interpreter_key,
 };
 
 /// Execute source code in a module loaded with `{ interpreter = true }`.
-fn interpreter_exec(_: &Lua, args: LuaMultiValue) -> LuaResult<bool> {
+async fn interpreter_exec(_: Lua, args: LuaMultiValue) -> LuaResult<bool> {
     let mut iter = args.into_iter();
     let module_uid = parse_required_string(iter.next(), "expected module_uid as string")?;
     let code = parse_required_string(iter.next(), "expected code as string")?;
 
-    tt_wasm_interpreter_exec(module_uid, code).map_err(mlua::Error::external)?;
+    tt_wasm_interpreter_exec(module_uid, code)
+        .await
+        .map_err(mlua::Error::external)?;
     Ok(true)
 }
 
@@ -68,22 +71,22 @@ fn msgpack_string_payload(bytes: &[u8]) -> Option<&[u8]> {
 }
 
 /// Call a function in a module loaded with `{ interpreter = true }`.
-fn interpreter_call(lua: &Lua, args: LuaMultiValue) -> LuaResult<Value> {
+async fn interpreter_call(lua: Lua, args: LuaMultiValue) -> LuaResult<Value> {
     let mut iter = args.into_iter();
     let module_uid = parse_required_string(iter.next(), "expected module_uid as string")?;
     let func = parse_required_string(iter.next(), "expected function name as string")?;
-    let rest_args: Vec<Value> = iter.collect();
-    let args_msgpack = encode_interpreter_args(lua, &rest_args)?;
+    let args_msgpack = encode_interpreter_args(&lua, &iter.collect::<Vec<_>>())?;
 
-    let result_msgpack =
-        tt_wasm_interpreter_call(module_uid, func, args_msgpack).map_err(mlua::Error::external)?;
+    let result_msgpack = tt_wasm_interpreter_call(module_uid, func, args_msgpack)
+        .await
+        .map_err(mlua::Error::external)?;
     if result_msgpack.len() >= DIRECT_MSGPACK_STRING_MIN_BYTES {
         if let Some(payload) = msgpack_string_payload(&result_msgpack) {
             return lua.create_string(payload).map(Value::String);
         }
     }
     let result_val = msgpack_bytes_to_rmpv(&result_msgpack).map_err(mlua::Error::external)?;
-    from_rmpv(lua, &result_val)
+    from_rmpv(&lua, &result_val)
 }
 
 fn interpreter_key(_: &Lua, module_uid: String) -> LuaResult<String> {
@@ -91,8 +94,8 @@ fn interpreter_key(_: &Lua, module_uid: String) -> LuaResult<String> {
 }
 
 pub(super) fn create_interpreter_functions(lua: &Lua) -> LuaResult<(LuaFunction, LuaFunction)> {
-    let raw_exec = lua.create_function(interpreter_exec)?;
-    let raw_call = lua.create_function(interpreter_call)?;
+    let raw_exec = task::wrap(lua, OnCancel::Abort, interpreter_exec)?;
+    let raw_call = task::wrap(lua, OnCancel::Abort, interpreter_call)?;
     let key_for = lua.create_function(interpreter_key)?;
 
     lua.load(
@@ -100,10 +103,6 @@ pub(super) fn create_interpreter_functions(lua: &Lua) -> LuaResult<(LuaFunction,
         local raw_exec, raw_call, key_for = ...
         local fiber = require('fiber')
         local locks = setmetatable({}, {__mode = 'v'})
-
-        local function pack(...)
-            return {n = select('#', ...), ...}
-        end
 
         local function serialized(raw, ...)
             local module_uid = select(1, ...)
@@ -116,13 +115,11 @@ pub(super) fn create_interpreter_functions(lua: &Lua) -> LuaResult<(LuaFunction,
             end
 
             lock:get()
-            local result = pack(pcall(raw, ...))
+            local ok, result = pcall(raw, ...)
             lock:put(true)
 
-            if not result[1] then
-                error(result[2], 0)
-            end
-            return unpack(result, 2, result.n)
+            if not ok then error(result, 0) end
+            return result
         end
 
         return function(...)

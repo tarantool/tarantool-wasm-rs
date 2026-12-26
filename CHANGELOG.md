@@ -9,6 +9,9 @@ reject unexpected payloads for unit variants. Pass `{none = true}` for a
 case named `none`. Lua receives integers of magnitude `2^53` or greater
 as LuaJIT cdata, even inside tables.
 
+If another fiber is waiting in `wasm.join`, `wasm.cancel` returns `true`
+immediately and leaves the result to that fiber.
+
 ### Fixes
 
 Concurrent loads of the same interpreter share one instance.
@@ -16,10 +19,15 @@ Concurrent loads of the same interpreter share one instance.
 `wasm.drop` no longer leaks sessions opened concurrently or hangs when
 another fiber calls a saved interpreter proxy.
 
+Concurrent session and interpreter starts return results to the right
+fiber. Lua callbacks reject waits that could deadlock.
+
 On argument errors, `wasm.session_batch` consumes only resources already
 transferred to the guest.
 
 Interpreter recovery invalidates old resource handles.
+
+`wasm.run` yields during startup.
 
 Writes to guest stdin now report a closed pipe after the guest exits.
 

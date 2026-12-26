@@ -168,14 +168,12 @@ impl StatelessWorkerPool {
         &mut self,
         execution: StatelessExecution,
         jobs: Vec<CallJob>,
+        call_chain: &[ThreadId],
         result_tx: WorkerResultSender<Vec<RmpvValue>>,
     ) -> Result<()> {
-        let call_chain = jobs
-            .first()
-            .map(|job| job.call_chain.clone())
-            .unwrap_or_default();
+        // An empty batch still has a caller and must skip that worker.
         self.dispatcher.submit(
-            &call_chain,
+            call_chain,
             StatelessCommand::Batch {
                 execution,
                 jobs,
@@ -236,7 +234,9 @@ fn run_worker(
             } => {
                 metrics::observe_worker_start(submitted_at.elapsed());
                 let (result, panicked) = catch_job_panic(|| {
-                    execute_stateless_call(&runtime, execution, job, &mut scratch)
+                    execute_stateless_call(&runtime, execution, job, &mut scratch, &|| {
+                        result_tx.is_closed()
+                    })
                 });
                 let _ = result_tx.send(result);
                 panicked
@@ -249,7 +249,9 @@ fn run_worker(
             } => {
                 metrics::observe_worker_start(submitted_at.elapsed());
                 let (result, panicked) = catch_job_panic(|| {
-                    execute_stateless_batch(&runtime, execution, jobs, &mut scratch)
+                    execute_stateless_batch(&runtime, execution, jobs, &mut scratch, &|| {
+                        result_tx.is_closed()
+                    })
                 });
                 let _ = result_tx.send(result);
                 panicked
@@ -329,6 +331,7 @@ fn execute_stateless_call(
     execution: StatelessExecution,
     job: CallJob,
     scratch: &mut CallScratch,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<RmpvValue> {
     let StatelessExecution {
         engine,
@@ -339,7 +342,7 @@ fn execute_stateless_call(
         export_cache,
     } = execution;
     runtime.block_on(async move {
-        let mut store = init_store(&engine, &config, fuel)?;
+        let mut store = init_store(&engine, &config, fuel, store::StoreIo::Files(cancelled))?;
         execute_call_job(
             &mut store,
             &instance_pre,
@@ -357,6 +360,7 @@ fn execute_stateless_batch(
     execution: StatelessExecution,
     jobs: Vec<CallJob>,
     scratch: &mut CallScratch,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<RmpvValue>> {
     let StatelessExecution {
         engine,
@@ -369,7 +373,7 @@ fn execute_stateless_batch(
     runtime.block_on(async move {
         let mut results = Vec::with_capacity(jobs.len());
         for job in jobs {
-            let mut store = init_store(&engine, &config, fuel)?;
+            let mut store = init_store(&engine, &config, fuel, store::StoreIo::Files(cancelled))?;
             results.push(
                 execute_call_job(
                     &mut store,

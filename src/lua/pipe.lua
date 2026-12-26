@@ -1,4 +1,4 @@
-local timeout, max_bytes, try_write, try_read, try_join = ...
+local timeout, max_bytes, try_write, try_read, check_wait, try_join = ...
 local fiber = require('fiber')
 local monotonic = require('clock').monotonic
 
@@ -11,9 +11,15 @@ end
 local function poll(self, due, operation, ...)
     local now = monotonic()
     local fast_until = now + 0.0005
+    local checked = operation == try_join
     while not due or now < due do
         local result, eof, stream = operation(self, ...)
         if result then return result, eof, stream end
+        -- A callback may use buffered data but cannot wait for its own guest.
+        if not checked then
+            check_wait(self)
+            checked = true
+        end
         if now < fast_until or (due and due - now <= 0.001) then
             fiber.yield()
         else
@@ -37,6 +43,8 @@ local function with_stream(self, due, stream, fn, ...)
     if not gate then
         gate = fiber.channel(1)
         stream[self] = gate
+    elseif not gate:is_empty() then
+        check_wait(self)
     end
     local remaining = due and math.max(0, due - monotonic())
     if not gate:put(true, remaining) then error('pipe operation timed out', 0) end
@@ -70,10 +78,12 @@ function methods:read_any(options)
 end
 
 function methods:join(options)
+    check_wait(self)
     return (poll(self, deadline(options), try_join, false))
 end
 
 function methods:close(options)
+    check_wait(self)
     local due = deadline(options)
     self:cancel()
     return (poll(self, due, try_join, true))

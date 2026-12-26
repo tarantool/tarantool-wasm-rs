@@ -3,7 +3,7 @@ mod cache;
 use super::pipe::PipeRegistryEntry;
 use super::*;
 use cache::{ComponentCache, ComponentKey};
-use std::cell::Cell;
+use std::cell::RefCell;
 
 #[derive(Clone)]
 pub(super) struct LoadedModule {
@@ -219,24 +219,23 @@ pub fn tt_wasm_stats() -> RuntimeStats {
     }
 }
 
-// Two yielding mlua callbacks can resume out of order and return values to
-// the wrong Lua stack, even for distinct paths. Only serialize cold starts.
-// TX fibers retry from Lua so the registry stays available during startup.
+// A concurrent load must wait for publication of the same interpreter.
+// The guard also removes the reservation if the loading fiber is cancelled.
 thread_local! {
-    static STARTING_INTERPRETER: Cell<Option<ThreadId>> = const { Cell::new(None) };
+    static STARTING: RefCell<HashMap<String, ThreadId>> = RefCell::default();
 }
 
-struct InterpreterStartup;
+struct InterpreterStartup(String);
 
 impl Drop for InterpreterStartup {
     fn drop(&mut self) {
-        STARTING_INTERPRETER.set(None);
+        STARTING.with_borrow_mut(|starting| starting.remove(&self.0));
     }
 }
 
 /// Load a WebAssembly component from disk and register it in the runtime,
-/// returning a unique module identifier or None to retry after a concurrent startup.
-pub fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Option<String>> {
+/// returning a unique module identifier.
+pub async fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<String> {
     lifecycle::ensure_running()?;
     let use_fuel = config.max_instructions.is_some();
     let canonical_path = PathBuf::from(&path)
@@ -246,8 +245,13 @@ pub fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Option<St
     let loaded = if config.interpreter {
         let path_key = canonical_path.to_string_lossy().to_string();
 
+        debug_assert_tx_thread();
+        while let Some(worker) = STARTING.with_borrow(|starting| starting.get(&path_key).copied()) {
+            ensure_target_not_active(worker, "interpreter startup")?;
+            tokio::task::yield_now().await;
+            lifecycle::ensure_running()?;
+        }
         let entry = {
-            debug_assert_tx_thread();
             let existing = runtime_state
                 .shared_interpreters
                 .read()
@@ -263,10 +267,6 @@ pub fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Option<St
                 existing.refcount.fetch_add(1, Ordering::Relaxed);
                 existing
             } else {
-                if let Some(worker) = STARTING_INTERPRETER.get() {
-                    ensure_target_not_active(worker, "interpreter startup")?;
-                    return Ok(None);
-                }
                 let prepared = load_component(&canonical_path, use_fuel, config.precompiled)?;
                 let component = prepared.component;
                 let instance_pre = prepared.instance_pre;
@@ -278,7 +278,9 @@ pub fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Option<St
                     ready_tx,
                 };
 
+                let first_resource_id = Arc::new(AtomicU64::new(1));
                 let worker = spawn_tt_thread("wasm-interpreter".to_string(), {
+                    let first_resource_id = Arc::clone(&first_resource_id);
                     let path_key_for_thread = path_key.clone();
                     let component_for_thread = component.clone();
                     let instance_pre_for_thread = instance_pre.clone();
@@ -292,24 +294,26 @@ pub fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Option<St
                                 instance_pre: instance_pre_for_thread,
                             },
                             config_for_thread,
-                            use_fuel,
                             export_cache_for_thread,
+                            &first_resource_id,
                             startup,
                             cmd_rx,
                         )
                     }
                 })?;
 
-                STARTING_INTERPRETER.set(Some(worker.thread().id()));
-                let _startup = InterpreterStartup;
-                if let Err(err) = ready_rx.recv() {
-                    let _ = join_handle_via_coio(worker);
+                STARTING.with_borrow_mut(|starting| {
+                    starting.insert(path_key.clone(), worker.thread().id())
+                });
+                let _startup = InterpreterStartup(path_key.clone());
+                if let Err(err) = ready_rx.wait_for_startup().await {
+                    let _ = join_worker(worker).await;
                     return Err(err);
                 }
                 if let Err(err) = lifecycle::ensure_running() {
                     let (done_tx, _done_rx) = worker_result_channel();
                     let _ = cmd_tx.send(InterpreterCommand::Close(done_tx));
-                    let _ = join_handle_via_coio(worker);
+                    let _ = join_worker(worker).await;
                     return Err(err);
                 }
 
@@ -323,6 +327,7 @@ pub fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Option<St
                     cmd_tx,
                     join_handle: Mutex::new(Some(worker)),
                     refcount: AtomicU64::new(1),
+                    first_resource_id,
                 });
                 runtime_state
                     .shared_interpreters
@@ -364,11 +369,11 @@ pub fn tt_wasm_load_module(path: String, config: WasmConfig) -> Result<Option<St
         .write()
         .unwrap()
         .insert(uid.clone(), loaded);
-    Ok(Some(uid))
+    Ok(uid)
 }
 
 /// Drop a previously loaded module, freeing associated resources.
-pub fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
+pub async fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
     lifecycle::ensure_running()?;
     let chain = current_call_chain();
     let mode = {
@@ -382,7 +387,7 @@ pub fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
         if !chain.is_empty() {
             for (handle, session) in runtime_state.sessions.read().unwrap().iter() {
                 if session.module_uid == module_uid {
-                    session.check_close(&chain, handle)?;
+                    session.check_wait(&chain, handle)?;
                 }
             }
             if let ModuleMode::Interpreter(entry) = &module.get().mode {
@@ -444,10 +449,10 @@ pub fn tt_wasm_drop_module(module_uid: String) -> Result<()> {
     // an earlier close failed, and report the first error to the caller.
     let mut result = Ok(());
     for (session_handle, session) in sessions_to_close {
-        result = result.and(close_session_impl(&session_handle, session));
+        result = result.and(close_session_impl(&session_handle, session).await);
     }
     if let Some((path_key, entry)) = interpreter_to_close {
-        result = result.and(close_interpreter_impl(&path_key, entry));
+        result = result.and(close_interpreter_impl(&path_key, entry).await);
     }
     result
 }

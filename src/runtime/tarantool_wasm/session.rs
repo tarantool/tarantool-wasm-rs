@@ -6,7 +6,7 @@ use resources::SessionBatchResult;
 pub(super) enum SessionCommand {
     Call(CallJob, WorkerResultSender<SessionCallResult>),
     Batch(Vec<CallJob>, WorkerResultSender<SessionBatchResult>),
-    DropResource(u64, Option<WorkerResultSender<()>>),
+    DropResource(u64, Option<WorkerResultSender<bool>>),
     Close(WorkerResultSender<()>),
 }
 
@@ -25,7 +25,7 @@ pub(super) fn take_detached_session_workers() -> Vec<DetachedSessionWorker> {
 }
 
 impl WasmSession {
-    pub(super) fn check_close(&self, chain: &[ThreadId], handle: &str) -> Result<()> {
+    pub(super) fn check_wait(&self, chain: &[ThreadId], handle: &str) -> Result<()> {
         if !chain.is_empty() {
             reentrancy::check_target(
                 chain,
@@ -53,6 +53,13 @@ pub(crate) enum WasmInstanceTarget {
 }
 
 impl WasmInstanceTarget {
+    pub(crate) fn resource_is_current(&self, id: u64) -> bool {
+        match self {
+            Self::Session(_) => true,
+            Self::Interpreter(entry) => id >= entry.first_resource_id.load(Ordering::Acquire),
+        }
+    }
+
     pub(crate) fn same_instance(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Session(left), Self::Session(right)) => left == right,
@@ -60,46 +67,31 @@ impl WasmInstanceTarget {
             _ => false,
         }
     }
-
-    fn worker_thread_id(&self) -> Result<ThreadId> {
-        match self {
-            Self::Session(session_handle) => runtime_state
-                .sessions
-                .read()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .get(session_handle)
-                .cloned()
-                .ok_or_else(|| anyhow!("session `{session_handle}` not found"))?
-                .worker_thread_id(),
-            Self::Interpreter(entry) => entry.worker_thread_id(),
-        }
-    }
-
-    fn ensure_not_reentrant(&self) -> Result<CallChain> {
-        let description = match self {
-            Self::Session(session_handle) => format!("session `{session_handle}`"),
-            Self::Interpreter(entry) => format!("interpreter `{}`", entry.path_key),
-        };
-        ensure_target_not_active(self.worker_thread_id()?, &description)
-    }
 }
 
-pub(super) fn close_session_impl(session_handle: &str, session: Arc<WasmSession>) -> Result<()> {
+pub(super) async fn close_session_impl(
+    session_handle: &str,
+    session: Arc<WasmSession>,
+) -> Result<()> {
     let (close_tx, close_rx) = worker_result_channel();
     if session.cmd_tx.send(SessionCommand::Close(close_tx)).is_ok() {
-        close_rx.recv()?;
+        close_rx.recv().await?;
     }
 
     // Release the mutex before the join yields TX.
     let handle = session.join_handle.lock().unwrap().take();
     if let Some(handle) = handle {
-        join_handle_via_coio(handle)
+        join_worker(handle)
+            .await
             .map_err(|err| anyhow!("session `{session_handle}` worker failed: {err}"))?;
     }
     Ok(())
 }
 
-pub fn tt_wasm_open_session(module_uid: String, config: Option<WasmConfig>) -> Result<String> {
+pub async fn tt_wasm_open_session(
+    module_uid: String,
+    config: Option<WasmConfig>,
+) -> Result<String> {
     lifecycle::ensure_running()?;
     let loaded = runtime_state
         .modules
@@ -148,47 +140,48 @@ pub fn tt_wasm_open_session(module_uid: String, config: Option<WasmConfig>) -> R
         )
     })?;
 
-    if let Err(err) = ready_rx.recv() {
-        let _ = join_handle_via_coio(worker);
+    if let Err(err) = ready_rx.wait_for_startup().await {
+        let _ = join_worker(worker).await;
         return Err(err);
     }
     // Waiting for startup yields TX. Keep the module registered until the
     // session is visible to drop, using the same lock order as drop.
-    let modules = runtime_state.modules.read().unwrap();
-    let registration = lifecycle::ensure_running().and_then(|()| {
-        modules
-            .get(&module_uid)
-            .ok_or_else(|| anyhow!("module `{module_uid}` not found"))
-    });
-    if let Err(err) = registration {
-        drop(modules);
-        let (done_tx, _done_rx) = worker_result_channel();
-        let _ = cmd_tx.send(SessionCommand::Close(done_tx));
-        let _ = join_handle_via_coio(worker);
-        return Err(err);
-    }
+    let error = {
+        let modules = runtime_state.modules.read().unwrap();
+        match lifecycle::ensure_running() {
+            Err(err) => err,
+            Ok(()) if !modules.contains_key(&module_uid) => {
+                anyhow!("module `{module_uid}` not found")
+            }
+            Ok(()) => {
+                let session_handle = format!(
+                    "{}::session#{}",
+                    module_uid,
+                    runtime_state
+                        .next_session_uid
+                        .fetch_add(1, Ordering::Relaxed)
+                );
 
-    let session_handle = format!(
-        "{}::session#{}",
-        module_uid,
-        runtime_state
-            .next_session_uid
-            .fetch_add(1, Ordering::Relaxed)
-    );
+                runtime_state.sessions.write().unwrap().insert(
+                    session_handle.clone(),
+                    Arc::new(WasmSession {
+                        module_uid,
+                        cmd_tx,
+                        join_handle: Mutex::new(Some(worker)),
+                    }),
+                );
 
-    runtime_state.sessions.write().unwrap().insert(
-        session_handle.clone(),
-        Arc::new(WasmSession {
-            module_uid,
-            cmd_tx,
-            join_handle: Mutex::new(Some(worker)),
-        }),
-    );
-
-    Ok(session_handle)
+                return Ok(session_handle);
+            }
+        }
+    };
+    let (done_tx, _done_rx) = worker_result_channel();
+    let _ = cmd_tx.send(SessionCommand::Close(done_tx));
+    let _ = join_worker(worker).await;
+    Err(error)
 }
 
-pub(crate) fn tt_wasm_bind_instance(module_uid: String) -> Result<WasmInstanceTarget> {
+pub(crate) async fn tt_wasm_bind_instance(module_uid: String) -> Result<WasmInstanceTarget> {
     lifecycle::ensure_running()?;
     let mode = runtime_state
         .modules
@@ -199,11 +192,25 @@ pub(crate) fn tt_wasm_bind_instance(module_uid: String) -> Result<WasmInstanceTa
         .mode
         .clone();
     match mode {
-        ModuleMode::Regular => Ok(WasmInstanceTarget::Session(tt_wasm_open_session(
-            module_uid, None,
-        )?)),
+        ModuleMode::Regular => Ok(WasmInstanceTarget::Session(
+            tt_wasm_open_session(module_uid, None).await?,
+        )),
         ModuleMode::Interpreter(entry) => Ok(WasmInstanceTarget::Interpreter(entry)),
     }
+}
+
+fn session_for_call(handle: &str) -> Result<(Arc<WasmSession>, CallChain)> {
+    lifecycle::ensure_running()?;
+    let session = runtime_state
+        .sessions
+        .read()
+        .unwrap()
+        .get(handle)
+        .cloned()
+        .ok_or_else(|| anyhow!("session `{handle}` not found"))?;
+    let chain = current_call_chain();
+    session.check_wait(&chain, handle)?;
+    Ok((session, chain))
 }
 
 pub(crate) fn start_wasm_instance_call(
@@ -213,13 +220,17 @@ pub(crate) fn start_wasm_instance_call(
     args: Vec<RmpvValue>,
 ) -> Result<WorkerResultReceiver<SessionCallResult>> {
     match target {
-        WasmInstanceTarget::Session(session_handle) => {
-            start_wasm_session_call_function_with_ownership(
-                session_handle.clone(),
-                interface,
-                func,
-                args,
-            )
+        WasmInstanceTarget::Session(handle) => {
+            let (session, chain) = session_for_call(handle)?;
+            let job = CallJob::new(interface, func, args)
+                .with_caller_session_id(current_session_id())
+                .with_call_chain(chain);
+            let (tx, rx) = worker_result_channel();
+            session
+                .cmd_tx
+                .send(SessionCommand::Call(job, tx))
+                .map_err(|_| anyhow!("session `{handle}` is closed"))?;
+            Ok(rx)
         }
         WasmInstanceTarget::Interpreter(entry) => {
             start_wasm_interpreter_export_call(entry, interface, func, args)
@@ -227,13 +238,35 @@ pub(crate) fn start_wasm_instance_call(
     }
 }
 
-pub(crate) fn tt_wasm_instance_drop_resource(target: &WasmInstanceTarget, id: u64) -> Result<()> {
-    target.ensure_not_reentrant()?;
+pub(crate) fn start_wasm_session_batch(
+    handle: &str,
+    calls: Vec<(Option<String>, String, Vec<RmpvValue>)>,
+) -> Result<WorkerResultReceiver<SessionBatchResult>> {
+    let (session, chain) = session_for_call(handle)?;
+    let jobs = CallJob::batch(calls, &chain);
+    let (tx, rx) = worker_result_channel();
+    session
+        .cmd_tx
+        .send(SessionCommand::Batch(jobs, tx))
+        .map_err(|_| anyhow!("session `{handle}` is closed"))?;
+    Ok(rx)
+}
+
+pub(crate) fn start_wasm_instance_drop_resource(
+    target: &WasmInstanceTarget,
+    id: u64,
+) -> Result<WorkerResultReceiver<bool>> {
     match target {
-        WasmInstanceTarget::Session(session_handle) => {
-            tt_wasm_session_drop_resource(session_handle.clone(), id)
+        WasmInstanceTarget::Session(handle) => {
+            let (session, _) = session_for_call(handle)?;
+            let (tx, rx) = worker_result_channel();
+            session
+                .cmd_tx
+                .send(SessionCommand::DropResource(id, Some(tx)))
+                .map_err(|_| anyhow!("session `{handle}` is closed"))?;
+            Ok(rx)
         }
-        WasmInstanceTarget::Interpreter(entry) => tt_wasm_interpreter_drop_resource(entry, id),
+        WasmInstanceTarget::Interpreter(entry) => start_wasm_interpreter_drop_resource(entry, id),
     }
 }
 
@@ -254,129 +287,6 @@ pub(crate) fn tt_wasm_close_instance_detached(target: &WasmInstanceTarget) {
     }
 }
 
-/// Call a single export through an opened long-lived session.
-#[allow(dead_code)]
-pub fn tt_wasm_session_call_function(
-    session_handle: String,
-    interface: Option<String>,
-    func: String,
-    args: Vec<RmpvValue>,
-) -> Result<RmpvValue> {
-    tt_wasm_session_call_function_with_ownership(session_handle, interface, func, args)?.value
-}
-
-pub(crate) fn start_wasm_session_call_function_with_ownership(
-    session_handle: String,
-    interface: Option<String>,
-    func: String,
-    args: Vec<RmpvValue>,
-) -> Result<WorkerResultReceiver<SessionCallResult>> {
-    lifecycle::ensure_running()?;
-    let caller_session_id = current_session_id();
-    let session = runtime_state
-        .sessions
-        .read()
-        .unwrap()
-        .get(&session_handle)
-        .cloned()
-        .ok_or_else(|| anyhow!("session `{session_handle}` not found"))?;
-    let call_chain = ensure_target_not_active(
-        session.worker_thread_id()?,
-        &format!("session `{session_handle}`"),
-    )?;
-
-    let (result_tx, result_rx) = worker_result_channel();
-    session
-        .cmd_tx
-        .send(SessionCommand::Call(
-            CallJob::new(interface, func, args)
-                .with_caller_session_id(caller_session_id)
-                .with_call_chain(call_chain),
-            result_tx,
-        ))
-        .map_err(|_| anyhow!("session `{session_handle}` is closed"))?;
-
-    Ok(result_rx)
-}
-
-pub(crate) fn tt_wasm_session_call_function_with_ownership(
-    session_handle: String,
-    interface: Option<String>,
-    func: String,
-    args: Vec<RmpvValue>,
-) -> Result<SessionCallResult> {
-    start_wasm_session_call_function_with_ownership(session_handle, interface, func, args)?.recv()
-}
-
-/// Call multiple exports through an opened long-lived session.
-#[allow(dead_code)]
-pub fn tt_wasm_session_call_functions(
-    session_handle: String,
-    calls: Vec<(Option<String>, String, Vec<RmpvValue>)>,
-) -> Result<Vec<RmpvValue>> {
-    tt_wasm_session_call_functions_with_ownership(session_handle, calls)?.values
-}
-
-pub(crate) fn start_wasm_session_call_functions_with_ownership(
-    session_handle: String,
-    calls: Vec<(Option<String>, String, Vec<RmpvValue>)>,
-) -> Result<WorkerResultReceiver<SessionBatchResult>> {
-    lifecycle::ensure_running()?;
-    let caller_session_id = current_session_id();
-    let session = runtime_state
-        .sessions
-        .read()
-        .unwrap()
-        .get(&session_handle)
-        .cloned()
-        .ok_or_else(|| anyhow!("session `{session_handle}` not found"))?;
-    let call_chain = ensure_target_not_active(
-        session.worker_thread_id()?,
-        &format!("session `{session_handle}`"),
-    )?;
-
-    let jobs = calls
-        .into_iter()
-        .map(|call| CallJob::from(call).with_caller_session_id(caller_session_id))
-        .map(|job| job.with_call_chain(call_chain.clone()))
-        .collect::<Vec<_>>();
-    let (result_tx, result_rx) = worker_result_channel();
-    session
-        .cmd_tx
-        .send(SessionCommand::Batch(jobs, result_tx))
-        .map_err(|_| anyhow!("session `{session_handle}` is closed"))?;
-
-    Ok(result_rx)
-}
-
-pub(crate) fn tt_wasm_session_call_functions_with_ownership(
-    session_handle: String,
-    calls: Vec<(Option<String>, String, Vec<RmpvValue>)>,
-) -> Result<SessionBatchResult> {
-    start_wasm_session_call_functions_with_ownership(session_handle, calls)?.recv()
-}
-
-pub fn tt_wasm_session_drop_resource(session_handle: String, id: u64) -> Result<()> {
-    lifecycle::ensure_running()?;
-    let session = runtime_state
-        .sessions
-        .read()
-        .unwrap()
-        .get(&session_handle)
-        .cloned()
-        .ok_or_else(|| anyhow!("session `{session_handle}` not found"))?;
-    ensure_target_not_active(
-        session.worker_thread_id()?,
-        &format!("session `{session_handle}`"),
-    )?;
-    let (result_tx, result_rx) = worker_result_channel();
-    session
-        .cmd_tx
-        .send(SessionCommand::DropResource(id, Some(result_tx)))
-        .map_err(|_| anyhow!("session `{session_handle}` is closed"))?;
-    result_rx.recv()
-}
-
 pub fn tt_wasm_session_drop_resource_detached(session_handle: &str, id: u64) {
     let session = runtime_state
         .sessions
@@ -390,7 +300,7 @@ pub fn tt_wasm_session_drop_resource_detached(session_handle: &str, id: u64) {
 }
 
 /// Close a long-lived session and release its worker thread and instance.
-pub fn tt_wasm_close_session(session_handle: String) -> Result<()> {
+pub async fn tt_wasm_close_session(session_handle: String) -> Result<()> {
     lifecycle::ensure_running()?;
     let chain = current_call_chain();
     let session = {
@@ -400,11 +310,11 @@ pub fn tt_wasm_close_session(session_handle: String) -> Result<()> {
         else {
             return Err(anyhow!("session `{session_handle}` not found"));
         };
-        entry.get().check_close(&chain, &session_handle)?;
+        entry.get().check_wait(&chain, &session_handle)?;
         entry.remove()
     };
 
-    close_session_impl(&session_handle, session)
+    close_session_impl(&session_handle, session).await
 }
 
 pub fn tt_wasm_close_session_detached(session_handle: &str) {

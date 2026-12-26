@@ -254,6 +254,7 @@ g.test_background_runs_make_progress_in_parallel = function()
     for index, output in ipairs(outputs) do
         handles[index] = wasm.run(module_uid, {
             stdout = output,
+            inherit_env = false,
             env = {INF = 'True'},
         })
     end
@@ -271,8 +272,24 @@ g.test_background_runs_make_progress_in_parallel = function()
     t.assert(wasm.drop(module_uid))
 end
 
+g.test_cancel_while_another_fiber_joins = function()
+    local module = wasm.load(run_component, {
+        inherit_env = false, env = {INF = 'True'}, inherit_stdout = false,
+    })
+    local handle = wasm.run(module)
+    local waiter = fiber.create(wasm.join, handle)
+    waiter:set_joinable(true)
+    t.assert(wasm.cancel(handle))
+    local ok, result = waiter:join(5)
+    t.assert(ok, tostring(result))
+    t.assert_equals(result, true)
+    t.assert(wasm.drop(module))
+end
+
 g.test_cancelled_join_releases_run_handle = function()
-    local module_uid = wasm.load(run_component, {env = {INF = 'True'}, inherit_stdout = false})
+    local module_uid = wasm.load(run_component, {
+        inherit_env = false, env = {INF = 'True'}, inherit_stdout = false,
+    })
     local handle = wasm.run(module_uid)
     local first = fiber.create(wasm.join, handle)
     first:set_joinable(true)
@@ -291,8 +308,8 @@ g.test_cancelled_join_releases_run_handle = function()
 end
 
 g.test_concurrent_join_preserves_success_and_trap = function()
-    local good = wasm.load(run_component)
-    local bad = wasm.load(run_component, {env = {TRAP = 'True'}})
+    local good = wasm.load(run_component, {inherit_env = false})
+    local bad = wasm.load(run_component, {inherit_env = false, env = {TRAP = 'True'}})
     local good_handle = wasm.run(good)
     local bad_handle = wasm.run(bad)
     local done = fiber.channel(2)

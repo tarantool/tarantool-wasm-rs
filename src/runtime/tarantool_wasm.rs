@@ -36,7 +36,7 @@ use std::{
 use anyhow::{anyhow, Context, Result};
 use lazy_static::lazy_static;
 use rmpv::Value as RmpvValue;
-use tarantool::{coio::coio_call, fiber, trigger::on_shutdown};
+use tarantool::{fiber, trigger::on_shutdown};
 use tokio::{runtime::Builder, sync::mpsc};
 use wasmtime::{
     component::{
@@ -67,13 +67,13 @@ use self::{
         resolve_call_export_index, CallScratch, ExportCache,
     },
     execution::{
-        current_session_id, join_handle_via_coio, worker_result_channel, CallJob, ExportCacheKey,
+        current_session_id, join_worker, worker_result_channel, CallJob, ExportCacheKey,
         WasmRunEntry, WorkerResultSender, WorkerStartup,
     },
     exports::{collect_exports, export_info_from_component_func},
     interpreter::{
-        close_interpreter_impl, run_interpreter_worker, start_wasm_interpreter_export_call,
-        tt_wasm_interpreter_drop_resource, tt_wasm_interpreter_drop_resource_detached,
+        close_interpreter_impl, run_interpreter_worker, start_wasm_interpreter_drop_resource,
+        start_wasm_interpreter_export_call, tt_wasm_interpreter_drop_resource_detached,
         InterpreterCommand, SharedInterpreterEntry,
     },
     linker::{build_runtime_linker, runtime_config},
@@ -87,8 +87,6 @@ use self::{
     worker_pool::{StatelessExecution, StatelessWorkerPool},
 };
 
-#[allow(unused_imports)]
-pub use self::session::{tt_wasm_session_call_function, tt_wasm_session_call_functions};
 pub use self::{
     execution::tt_wasm_run_module,
     interpreter::{tt_wasm_interpreter_call, tt_wasm_interpreter_exec, tt_wasm_interpreter_key},
@@ -107,8 +105,8 @@ pub(crate) use self::{
     pipe::WasmPipeProcess,
     reentrancy::{install_call_chain, CallChain},
     session::{
-        start_wasm_instance_call, start_wasm_session_call_functions_with_ownership,
-        tt_wasm_bind_instance, tt_wasm_close_instance_detached, tt_wasm_instance_drop_resource,
+        start_wasm_instance_call, start_wasm_instance_drop_resource, start_wasm_session_batch,
+        tt_wasm_bind_instance, tt_wasm_close_instance_detached,
         tt_wasm_instance_drop_resource_detached, WasmInstanceTarget,
     },
     store::SyncWasmStates,

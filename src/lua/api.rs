@@ -1,5 +1,6 @@
 use mlua::prelude::*;
 
+use super::task::{self, OnCancel};
 use super::{calls, component, interpreter, pipe, proxy, session, stats};
 use crate::bindings::lua_callback::{callback_registry_key, install_callback_runner};
 
@@ -51,17 +52,18 @@ pub(crate) fn create_module(lua: &Lua) -> LuaResult<LuaTable> {
         lua.create_function(unregister_callback)?,
     )?;
 
-    module.set("load", component::create_load_function(lua)?)?;
-    module.set("precompile", lua.create_function(component::precompile)?)?;
-    module.set("drop", lua.create_function(component::drop)?)?;
-    module.set("stats", lua.create_function(stats::stats)?)?;
-    module.set("pipe", pipe::create_pipe(lua)?)?;
-
     // Session, proxy and resource calls share the wrapper installed by calls.
     calls::register(lua, &module)?;
     session::register(lua, &module)?;
 
+    module.set("load", task::wrap(lua, OnCancel::Abort, component::load)?)?;
+    module.set("precompile", lua.create_function(component::precompile)?)?;
+    module.set("drop", task::wrap(lua, OnCancel::Finish, component::drop)?)?;
+    module.set("stats", lua.create_function(stats::stats)?)?;
+    module.set("pipe", pipe::create_pipe(lua)?)?;
+
     let (exec, call) = interpreter::create_interpreter_functions(lua)?;
+    super::resource::register_drop(lua)?;
     let bind = proxy::create_bind_function(lua, exec.clone(), call.clone())?;
     module.set("interpreter_exec", exec)?;
     module.set("interpreter_call", call)?;

@@ -83,6 +83,9 @@ impl LuaUserData for LuaPipeProcess {
                         .map_err(LuaError::runtime)
                 })?,
                 lua.create_function(pipe_try_read)?,
+                lua.create_function(|_, this: PipeRef| {
+                    this.0.check_wait().map_err(LuaError::runtime)
+                })?,
                 lua.create_function(|_, (this, close): (PipeRef, bool)| {
                     this.0.try_join(close).map_err(LuaError::runtime)
                 })?,

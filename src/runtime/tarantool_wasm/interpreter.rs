@@ -14,6 +14,7 @@ pub(crate) struct SharedInterpreterEntry {
     pub(super) cmd_tx: std_mpsc::Sender<InterpreterCommand>,
     pub(super) join_handle: Mutex<Option<JoinHandle<Result<()>>>>,
     pub(super) refcount: AtomicU64,
+    pub(super) first_resource_id: Arc<AtomicU64>,
 }
 
 impl SharedInterpreterEntry {
@@ -49,11 +50,11 @@ pub(super) enum InterpreterCommand {
         result_tx: WorkerResultSender<Vec<u8>>,
     },
     ExportCall(CallJob, WorkerResultSender<SessionCallResult>),
-    DropResource(u64, Option<WorkerResultSender<()>>),
+    DropResource(u64, Option<WorkerResultSender<bool>>),
     Close(WorkerResultSender<()>),
 }
 
-pub(super) fn close_interpreter_impl(
+pub(super) async fn close_interpreter_impl(
     path_key: &str,
     entry: Arc<SharedInterpreterEntry>,
 ) -> Result<()> {
@@ -63,31 +64,28 @@ pub(super) fn close_interpreter_impl(
         .send(InterpreterCommand::Close(close_tx))
         .is_ok()
     {
-        close_rx.recv()?;
+        close_rx.recv().await?;
     }
 
     // Joining yields TX. A saved proxy can then lock this mutex to check the worker ID.
     let handle = entry.join_handle.lock().unwrap().take();
     if let Some(handle) = handle {
-        join_handle_via_coio(handle)
+        join_worker(handle)
+            .await
             .map_err(|err| anyhow!("interpreter `{path_key}` worker failed: {err}"))?;
     }
 
     Ok(())
 }
 
-/// Open a long-lived WASM session with a persistent component instance.
 fn interpreter_entry_for_module(module_uid: &str) -> Result<Arc<SharedInterpreterEntry>> {
-    let loaded = runtime_state
-        .modules
-        .read()
-        .unwrap()
+    let modules = runtime_state.modules.read().unwrap();
+    let loaded = modules
         .get(module_uid)
-        .cloned()
         .ok_or_else(|| anyhow!("module `{module_uid}` not found"))?;
 
-    match loaded.mode {
-        ModuleMode::Interpreter(entry) => Ok(entry),
+    match &loaded.mode {
+        ModuleMode::Interpreter(entry) => Ok(Arc::clone(entry)),
         ModuleMode::Regular => Err(anyhow!(
             "module `{module_uid}` is not loaded in interpreter mode"
         )),
@@ -103,7 +101,7 @@ pub fn tt_wasm_interpreter_key(module_uid: String) -> Result<String> {
 }
 
 /// Execute source code in a shared interpreter instance.
-pub fn tt_wasm_interpreter_exec(module_uid: String, code: String) -> Result<()> {
+pub async fn tt_wasm_interpreter_exec(module_uid: String, code: String) -> Result<()> {
     lifecycle::ensure_running()?;
     let caller_session_id = current_session_id();
     let entry = interpreter_entry_for_module(&module_uid)?;
@@ -119,11 +117,11 @@ pub fn tt_wasm_interpreter_exec(module_uid: String, code: String) -> Result<()> 
         })
         .map_err(|_| anyhow!("interpreter for module `{module_uid}` is closed"))?;
 
-    result_rx.recv()
+    result_rx.recv().await
 }
 
 /// Call a function in a shared interpreter instance.
-pub fn tt_wasm_interpreter_call(
+pub async fn tt_wasm_interpreter_call(
     module_uid: String,
     func: String,
     args_msgpack: Vec<u8>,
@@ -145,7 +143,7 @@ pub fn tt_wasm_interpreter_call(
         })
         .map_err(|_| anyhow!("interpreter for module `{module_uid}` is closed"))?;
 
-    result_rx.recv()
+    result_rx.recv().await
 }
 
 pub(super) fn start_wasm_interpreter_export_call(
@@ -170,10 +168,10 @@ pub(super) fn start_wasm_interpreter_export_call(
     Ok(result_rx)
 }
 
-pub(crate) fn tt_wasm_interpreter_drop_resource(
+pub(super) fn start_wasm_interpreter_drop_resource(
     entry: &Arc<SharedInterpreterEntry>,
     id: u64,
-) -> Result<()> {
+) -> Result<WorkerResultReceiver<bool>> {
     lifecycle::ensure_running()?;
     entry.ensure_not_reentrant()?;
     let (result_tx, result_rx) = worker_result_channel();
@@ -181,7 +179,7 @@ pub(crate) fn tt_wasm_interpreter_drop_resource(
         .cmd_tx
         .send(InterpreterCommand::DropResource(id, Some(result_tx)))
         .map_err(|_| anyhow!("interpreter `{}` is closed", entry.path_key))?;
-    result_rx.recv()
+    Ok(result_rx)
 }
 
 pub(crate) fn tt_wasm_interpreter_drop_resource_detached(

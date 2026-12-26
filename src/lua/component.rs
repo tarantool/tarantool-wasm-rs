@@ -11,37 +11,21 @@ use crate::runtime::tarantool_wasm::{
 /// The first argument is a path to the component binary. The optional second
 /// argument is a table with configuration options understood by
 /// [`crate::runtime::tarantool_wasm::WasmConfig`].
-fn load(lua: &Lua, args: LuaMultiValue) -> LuaResult<Option<String>> {
+pub(super) async fn load(lua: Lua, args: LuaMultiValue) -> LuaResult<String> {
     let mut iter = args.into_iter();
     let path = parse_required_string(iter.next(), "expected path as string")?;
 
     let cfg = match iter.next() {
         Some(value) => {
-            let tbl: LuaTable = LuaTable::from_lua(value, lua)?;
+            let tbl: LuaTable = LuaTable::from_lua(value, &lua)?;
             parse_config_table(Some(tbl))?
         }
         None => parse_config_table(None)?,
     };
 
-    tt_wasm_load_module(path, cfg).map_err(LuaError::runtime)
-}
-
-pub(super) fn create_load_function(lua: &Lua) -> LuaResult<LuaFunction> {
-    // Wait outside mlua's callback so the first loader can restore its Lua state.
-    lua.load(
-        r#"
-        local load = ...
-        local fiber = require('fiber')
-        return function(...)
-            while true do
-                local uid = load(...)
-                if uid then return uid end
-                fiber.sleep(0.001)
-            end
-        end
-        "#,
-    )
-    .call(lua.create_function(load)?)
+    tt_wasm_load_module(path, cfg)
+        .await
+        .map_err(LuaError::runtime)
 }
 
 /// Precompile a component for faster subsequent loads.
@@ -66,8 +50,8 @@ pub(super) fn precompile(lua: &Lua, args: LuaMultiValue) -> LuaResult<bool> {
 }
 
 /// Drop a previously loaded module and free associated resources.
-pub(super) fn drop(_: &Lua, module_uid: String) -> LuaResult<bool> {
-    match tt_wasm_drop_module(module_uid) {
+pub(super) async fn drop(_: Lua, module_uid: String) -> LuaResult<bool> {
+    match tt_wasm_drop_module(module_uid).await {
         Ok(()) => Ok(true),
         Err(e) => Err(LuaError::runtime(e)),
     }

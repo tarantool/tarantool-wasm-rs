@@ -3,9 +3,9 @@ use std::sync::Arc;
 use mlua::prelude::*;
 use mlua::Value;
 
-use super::calls::wrap_instance_call;
 use super::resource::InstanceLease;
-use super::session::start_export_call;
+use super::session::export_call;
+use super::task::{self, OnCancel};
 use crate::runtime::tarantool_wasm::{
     tt_wasm_bind_instance, tt_wasm_export_names, WasmInstanceTarget,
 };
@@ -62,16 +62,15 @@ fn create_bound_export(
     interface: Option<String>,
     func: String,
 ) -> LuaResult<LuaFunction> {
-    let start = lua.create_function(move |lua, args: LuaMultiValue| {
-        start_export_call(
+    task::wrap(lua, OnCancel::Finish, move |lua, args: LuaMultiValue| {
+        export_call(
             lua,
             Arc::clone(&instance),
             interface.clone(),
             func.clone(),
             args,
         )
-    })?;
-    wrap_instance_call(lua, start)
+    })
 }
 
 fn resource_member(func: &str) -> Option<(&str, &str)> {
@@ -83,16 +82,19 @@ fn resource_member(func: &str) -> Option<(&str, &str)> {
 }
 
 /// Bind the exports of a loaded module to Lua functions.
-fn bind(
-    lua: &Lua,
+async fn bind(
+    lua: Lua,
     module_uid: String,
-    serialized_interpreter_exec: &LuaFunction,
-    serialized_interpreter_call: &LuaFunction,
+    interpreter_exec: LuaFunction,
+    interpreter_call: LuaFunction,
 ) -> LuaResult<LuaTable> {
     let export_map = tt_wasm_export_names(module_uid.clone()).map_err(mlua::Error::external)?;
     let instance = InstanceLease::owned(
-        tt_wasm_bind_instance(module_uid.clone()).map_err(mlua::Error::external)?,
+        tt_wasm_bind_instance(module_uid.clone())
+            .await
+            .map_err(mlua::Error::external)?,
     );
+    let lua = &lua;
     let is_interpreter = matches!(instance.target(), WasmInstanceTarget::Interpreter(_));
     let proxy = lua.create_table()?;
     for (namespace, funcs) in export_map {
@@ -143,11 +145,7 @@ fn bind(
                 end
                 "#,
             )
-            .call((
-                serialized_interpreter_exec.clone(),
-                serialized_interpreter_call.clone(),
-                module_uid,
-            ))?;
+            .call((interpreter_exec, interpreter_call, module_uid))?;
         proxy.set("interpreter_exec", bound_exec)?;
         proxy.set("interpreter_call", bound_call)?;
     }
@@ -156,15 +154,15 @@ fn bind(
 
 pub(super) fn create_bind_function(
     lua: &Lua,
-    serialized_interpreter_exec: LuaFunction,
-    serialized_interpreter_call: LuaFunction,
+    interpreter_exec: LuaFunction,
+    interpreter_call: LuaFunction,
 ) -> LuaResult<LuaFunction> {
-    lua.create_function(move |lua, module_uid: String| {
+    task::wrap(lua, OnCancel::Abort, move |lua, module_uid| {
         bind(
             lua,
             module_uid,
-            &serialized_interpreter_exec,
-            &serialized_interpreter_call,
+            interpreter_exec.clone(),
+            interpreter_call.clone(),
         )
     })
 }

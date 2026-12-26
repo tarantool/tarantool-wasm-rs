@@ -20,6 +20,7 @@ fn decode_exec_response(value: RmpvValue) -> Result<()> {
 
 struct InterpreterInstanceCtx<'a> {
     path_key: &'a str,
+    first_resource_id: &'a AtomicU64,
     engine: &'a Engine,
     export_cache: &'a ExportCache,
     component: &'a Component,
@@ -39,8 +40,14 @@ fn instantiate_interpreter_instance(
     ctx: &InterpreterInstanceCtx<'_>,
     next_resource_id: u64,
     caller_chain: CallChain,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<InterpreterInstance> {
-    let mut store = init_store(ctx.engine, ctx.config, ctx.with_fuel)?;
+    let mut store = init_store(
+        ctx.engine,
+        ctx.config,
+        ctx.with_fuel,
+        store::StoreIo::Files(cancelled),
+    )?;
     let started = std::time::Instant::now();
     let instance = ctx
         .rt
@@ -115,7 +122,9 @@ impl InterpreterInstance {
             return true;
         }
         // Old Lua handles can outlive the store. Never recycle their IDs.
-        match instantiate_interpreter_instance(ctx, self.resources.next_id(), chain) {
+        let next_id = self.resources.next_id();
+        ctx.first_resource_id.store(next_id, Ordering::Release);
+        match instantiate_interpreter_instance(ctx, next_id, chain, &|| false) {
             Ok(replacement) => {
                 *self = replacement;
                 true
@@ -135,8 +144,8 @@ pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
     path_key: String,
     prepared: PreparedComponent,
     config: WasmConfig,
-    with_fuel: bool,
     export_cache: Arc<ExportCache>,
+    first_resource_id: &AtomicU64,
     startup: WorkerStartup,
     cmd_rx: std_mpsc::Receiver<InterpreterCommand>,
 ) -> Result<()> {
@@ -148,6 +157,7 @@ pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
         component,
         instance_pre,
     } = prepared;
+    let with_fuel = config.max_instructions.is_some();
     let engine = if with_fuel {
         &runtime_state.fuel_engine
     } else {
@@ -163,6 +173,7 @@ pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
 
     let instance_ctx = InterpreterInstanceCtx {
         path_key: &path_key,
+        first_resource_id,
         engine,
         export_cache: &export_cache,
         component: &component,
@@ -171,7 +182,9 @@ pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
         with_fuel,
         rt: &rt,
     };
-    let mut state = match instantiate_interpreter_instance(&instance_ctx, 1, caller_chain) {
+    let mut state = match instantiate_interpreter_instance(&instance_ctx, 1, caller_chain, &|| {
+        ready_tx.is_closed()
+    }) {
         Ok(v) => v,
         Err(init_error) => {
             let _ = ready_tx.send(Err(anyhow!("{init_error}")));
@@ -198,6 +211,9 @@ pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
                 call_chain,
                 result_tx,
             } => {
+                if result_tx.is_closed() {
+                    continue;
+                }
                 let job = CallJob::new(None, "exec".to_string(), vec![RmpvValue::from(code)])
                     .with_caller_session_id(caller_session_id)
                     .with_call_chain(call_chain);
@@ -222,6 +238,9 @@ pub(in crate::runtime::tarantool_wasm) fn run_interpreter_worker(
                 call_chain,
                 result_tx,
             } => {
+                if result_tx.is_closed() {
+                    continue;
+                }
                 let mut result = state.call(
                     &instance_ctx,
                     func,
