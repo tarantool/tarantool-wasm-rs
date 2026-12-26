@@ -1,6 +1,7 @@
 use std::io::{self, Read};
 
-use super::{HashMap, PathBuf, VecDeque};
+use super::{PathBuf, VecDeque};
+use hashbrown::HashMap;
 
 const CAPACITY: usize = 32;
 
