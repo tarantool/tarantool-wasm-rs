@@ -108,6 +108,23 @@ g.test_atomic_write_timeout = function(cg)
     t.assert_equals(data, 'abcd')
 end
 
+g.test_read_any_skips_busy_stderr = function(cg)
+    local process = wasm.pipe.spawn(cg.module, nil, {capacity = 4})
+    cg.process = process
+    local done = fiber.channel(1)
+    fiber.create(function()
+        done:put({pcall(process.read, process, {stream = 'stderr', timeout_ms = 5000})})
+    end)
+    -- EOF on stderr depends on draining the full stdout queue.
+    assert(process:write('abcd', {timeout_ms = 1000}))
+    assert(process:write('efgh', {timeout_ms = 1000}))
+    assert(process:close_stdin())
+    t.assert_equals({process:read_any({timeout_ms = 1000})}, {'stdout', 'abcd', false})
+    t.assert_equals(process:read({timeout_ms = 1000}), 'efgh')
+    t.assert_equals(done:get(1), {true, '', true})
+    t.assert(process:join({timeout_ms = 1000}))
+end
+
 g.test_read_any_drains_both_outputs = function(cg)
     wasm.drop(cg.module)
     cg.module = wasm.load(wasm_path, {
