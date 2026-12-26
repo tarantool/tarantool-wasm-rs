@@ -53,7 +53,8 @@ Writes to guest stdin now report a closed pipe after the guest exits.
 Named pipes no longer block unrelated component loads.
 
 `wasm.call` and `wasm.bind` resolve nested exports such as
-`outer/inner::get`.
+`outer/inner::get`. `wasm.exports` and `wasm.bind` now expose interfaces
+such as `wasimath`.
 
 ### Performance
 

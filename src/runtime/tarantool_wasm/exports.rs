@@ -28,7 +28,7 @@ fn collect_exports<'a>(
             ComponentItem::ComponentInstance(instance) => {
                 let nested = if namespace.is_empty() {
                     // Hide the internal setup interface and WASI support at the root.
-                    if name == "exports" || name.starts_with("wasi") {
+                    if name == "exports" || name.starts_with("wasi:") {
                         continue;
                     }
                     name.to_owned()

@@ -6,4 +6,5 @@
  (instance $inner (export "get" (func $get)))
  (instance $outer (export "inner" (instance $inner)))
  (export "outer" (instance $outer))
+ (export "wasimath" (instance $inner))
 )

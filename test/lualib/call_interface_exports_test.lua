@@ -26,8 +26,11 @@ g.test_nested_exports = function()
     local path = fio.pathjoin(utils.get_test_dir(), "lualib", "wasm_component_test",
         "component_exports_test", "nested.wasm")
     local module = wasm.load(path)
-    t.assert(wasm.exports(module)["outer/inner"].get)
+    local exports, bound = wasm.exports(module), wasm.bind(module)
+    t.assert(exports.wasimath.get)
+    t.assert_equals(bound.wasimath.get(), 42)
+    t.assert(exports["outer/inner"].get)
     t.assert_equals(wasm.call(module, "outer/inner::get"), 42)
-    t.assert_equals(wasm.bind(module)["outer/inner"].get(), 42)
+    t.assert_equals(bound["outer/inner"].get(), 42)
     t.assert(wasm.drop(module))
 end
