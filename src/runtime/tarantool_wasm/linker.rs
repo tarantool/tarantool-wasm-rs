@@ -3,15 +3,8 @@ use wasmtime::{
 };
 use wasmtime_wasi_tls::p2::LinkOptions;
 
-use crate::bindings::{
-    docs::adder::{lua_callback, zlib},
-    tarantool::tarantool::{
-        box_tuple, database, error, index, key_def, log, metrics, msgpack, sequence, session,
-        transaction, tuple_format, types,
-    },
-};
-
 use super::SyncWasmStates;
+use crate::bindings::HostBindings;
 
 const POOLING_ALLOCATOR_TOTAL_SLOTS: u32 = if cfg!(target_pointer_width = "64") {
     1_000
@@ -63,40 +56,20 @@ pub(super) fn runtime_config(with_fuel: bool, cache: Option<Cache>) -> Config {
     config
 }
 
-pub(super) fn build_runtime_linker(engine: &Engine) -> Linker<SyncWasmStates> {
+pub(super) fn build_runtime_linker(engine: &Engine) -> anyhow::Result<Linker<SyncWasmStates>> {
     let mut linker = Linker::<SyncWasmStates>::new(engine);
     // Jco's node:net adapter imports this optional WASI socket error decoder.
     let mut wasi = wasmtime_wasi::p2::bindings::LinkOptions::default();
     wasi.network_error_code(true);
-    wasmtime_wasi::p2::add_to_linker_with_options_async(&mut linker, &wasi)
-        .expect("WASI Preview 2 linker registration must succeed");
-    let _ = wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker);
+    wasmtime_wasi::p2::add_to_linker_with_options_async(&mut linker, &wasi)?;
+    wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker)?;
 
     let mut opts = LinkOptions::default();
     opts.tls(true);
+    wasmtime_wasi_tls::p2::add_to_linker(&mut linker, &opts)?;
 
-    let _ = wasmtime_wasi_tls::p2::add_to_linker(&mut linker, &opts);
-
-    let _ = database::add_to_linker::<SyncWasmStates, SyncWasmStates>(&mut linker, |state| state);
-    let _ = log::add_to_linker::<SyncWasmStates, SyncWasmStates>(&mut linker, |state| state);
-    let _ = error::add_to_linker::<SyncWasmStates, SyncWasmStates>(&mut linker, |state| state);
-    let _ = session::add_to_linker::<SyncWasmStates, SyncWasmStates>(&mut linker, |state| state);
-    let _ = msgpack::add_to_linker::<SyncWasmStates, SyncWasmStates>(&mut linker, |state| state);
-    let _ =
-        transaction::add_to_linker::<SyncWasmStates, SyncWasmStates>(&mut linker, |state| state);
-    let _ = types::add_to_linker::<SyncWasmStates, SyncWasmStates>(&mut linker, |state| state);
-    let _ = index::add_to_linker::<SyncWasmStates, SyncWasmStates>(&mut linker, |state| state);
-    let _ = sequence::add_to_linker::<SyncWasmStates, SyncWasmStates>(&mut linker, |state| state);
-    let _ = key_def::add_to_linker::<SyncWasmStates, SyncWasmStates>(&mut linker, |state| state);
-    let _ =
-        tuple_format::add_to_linker::<SyncWasmStates, SyncWasmStates>(&mut linker, |state| state);
-    let _ = box_tuple::add_to_linker::<SyncWasmStates, SyncWasmStates>(&mut linker, |state| state);
-    let _ = metrics::add_to_linker::<SyncWasmStates, SyncWasmStates>(&mut linker, |state| state);
-    let _ =
-        lua_callback::add_to_linker::<SyncWasmStates, SyncWasmStates>(&mut linker, |state| state);
-    let _ = zlib::add_to_linker::<SyncWasmStates, SyncWasmStates>(&mut linker, |state| state);
+    HostBindings::add_to_linker::<_, SyncWasmStates>(&mut linker, |state| state)?;
     #[cfg(feature = "python-ssl-compat")]
-    twr_python_ssl_host::add_to_linker(&mut linker)
-        .expect("SSL BIO linker registration must succeed");
-    linker
+    twr_python_ssl_host::add_to_linker(&mut linker)?;
+    Ok(linker)
 }

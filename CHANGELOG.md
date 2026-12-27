@@ -36,6 +36,9 @@ select the `adder` world explicitly. The package now also contains
 
 ### Fixes
 
+`wasm.load` now reports errors when Wasmtime fails to register host
+interfaces.
+
 Concurrent loads with `interpreter = true` respect request order and
 share one instance per canonical path. Equivalent IPv6 spellings in
 `allowed_ips` now match across loads.
