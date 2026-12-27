@@ -30,7 +30,7 @@ class ApiTests(unittest.TestCase):
 
     def test_packaged_callback_contract_matches_host(self):
         repo = Path(__file__).resolve().parents[4]
-        source = (repo / "wit/adder.wit").read_text()
+        source = (repo / "wit/host.wit").read_text()
         expected = (
             source.splitlines()[0]
             + "\n\ninterface lua-callback {"

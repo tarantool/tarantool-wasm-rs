@@ -170,7 +170,7 @@ Copy the wheel's `twr_python_sdk/wit/lua-callback.wit` into
 `wit/deps/twr-runtime/` and add
 `import docs:adder/lua-callback@0.1.3;` to your world. For a world already in
 `docs:adder@0.1.3`, put the file beside its root WIT and use `import lua-callback;`.
-Tests check that this packaged contract matches [the runtime contract](../../../wit/adder.wit).
+Tests check that this packaged contract matches [the runtime contract](../../../wit/host.wit).
 When also using SSL, put `ssl-bio.wit` in this same dependency directory:
 both interfaces belong to the single `docs:adder@0.1.3` package.
 The SDK does not register Lua closures; the embedding application does:

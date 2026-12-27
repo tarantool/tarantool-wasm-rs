@@ -30,6 +30,10 @@ Tuple validation, comparison and key extraction reject multikey paths.
 Comparisons also reject incompatible tuples and array or map key parts.
 `box-tuple.compare` traps on these errors.
 
+When generating guest bindings from the repository's `wit/` directory,
+select the `adder` world explicitly. The package now also contains
+`host-bindings`.
+
 ### Fixes
 
 Concurrent loads with `interpreter = true` respect request order and
