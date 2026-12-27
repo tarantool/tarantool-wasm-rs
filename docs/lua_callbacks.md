@@ -1,15 +1,65 @@
-# Calling Lua through handler resources
+# Call Lua from a component
 
-Guest components call registered Lua closures through a host-owned WIT
-resource. The resource is a stable capability inside one component instance;
-the closure itself remains in Tarantool's Lua registry and never moves to a
-Wasm worker thread.
+Register a Lua function by name so guest code can call it without leaving
+the Tarantool process. The function runs on Tarantool's transaction (TX)
+thread. Each call passes one MessagePack value and returns one value.
+
+## Lua registry API
+
+To try a callback without building a component, put the
+[native library](platform-support.md) and the prebuilt
+[Python interpreter](../guests/python/interpreter/adder.wasm) in an empty
+directory. Keep the name `adder.wasm` and save this script as `demo.lua`.
+
+This script registers a Lua callback, calls it from Python and checks the
+result in Lua. The [Python SDK](../guests/python/sdk/README.md#lua-callbacks)
+handles MessagePack encoding and releases the handler when the `with`
+block ends.
+
+```lua
+local wasm = require('wasm')
+local python = wasm.load('adder.wasm', {interpreter = true})
+wasm.register_callback('normalize-user', function(user)
+    return {id = user.id, name = string.upper(user.name)}
+end, {timeout_ms = 100})
+
+wasm.interpreter_exec(python, [[
+from twr_python_sdk import tarantool as box
+
+def normalize(user):
+    with box.lua_callback("normalize-user") as handler:
+        return handler(user)
+]])
+
+local user = wasm.interpreter_call(python, 'normalize', {id = 1, name = 'alice'})
+assert(user.name == 'ALICE')
+wasm.unregister_callback('normalize-user')
+wasm.drop(python)
+```
+
+Run the script from that directory. It exits silently when the assertion
+passes. Use trusted code because [interpreter mode](wasm_component.md#shared-interpreter-mode)
+shares globals across callers.
+
+```sh
+LUA_CPATH='./?.so;./?.dylib;;' tarantool demo.lua
+```
+
+Registering the same name replaces the closure. Existing handlers resolve
+the new closure on their next call. Set `timeout_ms` to a positive integer
+to limit each invocation. By default there is no timeout.
+
+`wasm.unregister_callback(name)` returns whether an entry existed.
+Open handlers survive removal, but calls fail with `is not registered`
+until the name is registered again. Releasing a handler leaves the Lua
+registration intact.
 
 ## WIT contract
 
-WIT cannot represent a Lua function value directly. The runtime exposes a
-`handler` resource that stores a callback name and resolves that name whenever
-the guest calls it:
+For a [custom component](build_component.md), import
+`docs:adder/lua-callback@0.1.3` in the WIT world. The
+[host contract](../wit/host.wit) defines a handler resource that stores
+a name. The Lua closure stays in Tarantool's registry.
 
 ```wit
 interface lua-callback {
@@ -26,71 +76,14 @@ yet. This permits a long-lived component to prepare its handler resources
 before Tarantool installs or replaces the corresponding functions. An empty
 name and resource-table failures are returned through the WIT `result`.
 
-Request and response values use MessagePack. This preserves the Lua types
-supported by the existing conversion layer without adding
-application-specific records to the runtime ABI.
-
-## Lua registry API
-
-Register the closure under the name that the guest passes to `open`:
-
-```lua
-local wasm = require('wasm')
-
-wasm.register_callback('normalize-user', function(user)
-    return {
-        id = user.id,
-        name = string.upper(user.name),
-    }
-end, {timeout_ms = 100})
-```
-
-Registering the same name again atomically replaces the previous closure.
-Every existing handler resource observes the replacement on its next call
-because resources do not cache an `mlua::Function`.
-
-The optional `timeout_ms` value must be a positive integer. It limits one
-invocation rather than the lifetime of the registry entry. Omitting the option
-keeps the callback unlimited for backward compatibility.
-
-Remove the registry entry when the application no longer exposes it:
-
-```lua
-local existed = wasm.unregister_callback('normalize-user')
-```
-
-Unregistering does not invalidate or drop guest resources. Their subsequent
-calls return an `is not registered` error. Dropping a guest resource has the
-opposite scope: it releases that component's handle but does not unregister the
-Lua closure.
-
-## Guest usage
-
-A guest can retain the resource and invoke it repeatedly. For example, a
-componentize-py guest can keep handlers in its own routing or operation table:
-
-```python
-from wit.imports.docs.adder_v0_1 import lua_callback
-
-handlers = {
-    "normalize-user": lua_callback.open("normalize-user"),
-}
-
-
-def normalize(payload: bytes) -> bytes:
-    return handlers["normalize-user"].call(payload)
-```
-
-The guest may open the resource before `wasm.register_callback` runs. Calls
-start succeeding after registration without recreating the component or the
-resource.
+See the [Python guest](../test/fixtures/callback/python/main.py) for an
+example that opens, calls and releases a handler using generated bindings.
 
 ## Instance and registry lifetimes
 
 Resource handles are local to a Wasmtime `Store` and cannot cross component
-instances. Two components can nevertheless call the same Lua closure: each
-opens its own handler resource with the same name, and both resources resolve
-the process-wide registry entry.
+instances. Two components can call the same Lua closure by opening
+separate handlers with the same name. Both resolve the same registry entry.
 
 ```text
 component A / handler("normalize-user") ─┐
@@ -152,8 +145,8 @@ the same callback after the yield.
 The runtime checks `timeout_ms`, shutdown state, and guest-call cancellation
 after every coroutine resume and from a Lua instruction hook. The hook
 interrupts CPU-bound Lua code, including an infinite loop. Cancellation is
-cooperative: native code that does not return to Lua and a long
-`fiber.sleep()` are checked when control returns to the callback.
+cooperative. During a native call or a long `fiber.sleep()`, checks resume
+only when control returns to Lua.
 
 ## Reentrant component calls
 
@@ -180,21 +173,11 @@ pool has no idle workers, the call fails immediately.
 Handler calls remain synchronous from the guest's perspective. A callback
 without `timeout_ms` can wait indefinitely, and slow Lua or native work still
 delays the waiting guest. The timeout measures wall-clock time but is enforced
-at cooperative boundaries; it does not preempt arbitrary native code.
+at cooperative boundaries. It cannot preempt arbitrary native code.
 
-Names still share one process-wide namespace and are not an authorization
-boundary. The resource controls guest-side lifetime and type safety, but any
-component linked to this interface can open any non-empty name. Applications
-that require isolation should add an owner or capability token to the
-registry.
+Callback names share one process-wide namespace. Any component linked
+to this interface can open any non-empty name. Treat all registered
+callbacks as accessible to every such component.
 
-The interface currently lives in the runtime's local `docs:adder` WIT package.
-A stable release should move it into the versioned Tarantool WIT package so
-guest toolchains consume the same published contract.
-
-The integration test in
-`test/bindings/lua_callback_test.lua` covers structured values,
-resources created before registration, replacement observed by two component
-instances, direct and cyclic reentrancy, interpreter instances, Tarantool
-fiber yields, Lua coroutine yields, timeout, resource drop, invalid names, and
-unregister behavior.
+See the [callback tests](../test/bindings/lua_callback_test.lua) for
+examples of replacement, invalid payloads, timeouts and reentrant calls.

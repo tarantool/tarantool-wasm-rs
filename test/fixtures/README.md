@@ -1,6 +1,7 @@
 # Lua test components
 
-Run [the development setup](../../README.md#development-and-testing) first.
+[Build the runtime](../../docs/developer_guide.md#build-from-source) and
+[install the test tools](../../docs/developer_guide.md#running-tests) first.
 The default `just` recipe fetches the host WIT dependencies into `wit/deps`.
 On the first build, tarawasm downloads the Docker images for the selected
 languages. Go modules and Python dependencies also need network access.
