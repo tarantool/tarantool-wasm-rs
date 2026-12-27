@@ -1,6 +1,7 @@
 use wasmtime::{
     component::Linker, Cache, Config, Engine, InstanceAllocationStrategy, PoolingAllocationConfig,
 };
+use wasmtime_wasi::p2::bindings::clocks::timezone;
 use wasmtime_wasi_tls::p2::LinkOptions;
 
 use super::SyncWasmStates;
@@ -60,8 +61,10 @@ pub(super) fn build_runtime_linker(engine: &Engine) -> anyhow::Result<Linker<Syn
     let mut linker = Linker::<SyncWasmStates>::new(engine);
     // Jco's node:net adapter imports this optional WASI socket error decoder.
     let mut wasi = wasmtime_wasi::p2::bindings::LinkOptions::default();
-    wasi.network_error_code(true);
+    wasi.network_error_code(true).clocks_timezone(true);
     wasmtime_wasi::p2::add_to_linker_with_options_async(&mut linker, &wasi)?;
+    // Wasmtime provides timezone bindings but omits them from the Preview 2 linker.
+    timezone::add_to_linker::<_, SyncWasmStates>(&mut linker, &wasi.into(), |state| state)?;
     wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker)?;
 
     let mut opts = LinkOptions::default();
