@@ -1,0 +1,6 @@
+{
+  "c": "mandeser0/tarawasm:v0.5.0-c@sha256:bb3bdf9078abcd0b34efcb6064d507c3136336e9405e5cbb8d659f719efe431e",
+  "go": "mandeser0/tarawasm:v0.5.0-go@sha256:9d3b92fc6087e9898b0b8a3443729eb732f016f07b7a85a879bb0961e67b3f1e",
+  "js": "mandeser0/tarawasm:v0.5.0-js@sha256:20cb560e20e890ae0954ed395d7dc729d720ed58e826d177f68b2696b1f4a460",
+  "python": "mandeser0/tarawasm:v0.5.0-python@sha256:d6a5bdcd1987742ff1c50eb6e6d7a14b51f130972a2e5465f7248944a408cf3d"
+}

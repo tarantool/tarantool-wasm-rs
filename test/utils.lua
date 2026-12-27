@@ -10,6 +10,20 @@ utils.get_test_dir = function()
     return base_dir
 end
 
+-- Resolve once, before tests change the working directory.
+local fixture_dir = fio.abspath(fio.pathjoin(utils.get_test_dir(), '..', 'target', 'test-fixtures', 'dist'))
+
+utils.fixture = function(name)
+    return fio.pathjoin(fixture_dir, name .. '.wasm')
+end
+
+utils.fixture_languages = function()
+    if os.getenv('TWR_TEST_ABI') == '1' then
+        return {'c', 'go', 'js', 'python'}
+    end
+    return {'c'}
+end
+
 utils.cleanup_logs = function(path)
     for _, file in ipairs(fio.listdir(path)) do
         if file:match("%.snap$") or file:match("%.xlog$") or file:match("%.vylog$") then

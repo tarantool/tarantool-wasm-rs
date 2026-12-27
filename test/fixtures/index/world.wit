@@ -1,0 +1,19 @@
+package example:index;
+
+world index {
+  import tarantool:tarantool/types@0.3.0;
+  import tarantool:tarantool/index@0.3.0;
+  import tarantool:tarantool/database@0.3.0;
+  import tarantool:tarantool/msgpack@0.3.0;
+  import tarantool:tarantool/box-tuple@0.3.0;
+  use tarantool:tarantool/types@0.3.0.{index, box-error, iterator-type, msgpack-value};
+
+  export wasi:cli/run@0.2.12;
+  export t-len: func(index: index) -> result<u64, box-error>;
+  export t-bsize: func(index: index) -> result<u64, box-error>;
+  export t-random: func(index: index, rnd: u32) -> result<option<msgpack-value>, box-error>;
+  export t-get: func(index: index, key: msgpack-value) -> result<option<msgpack-value>, box-error>;
+  export t-min: func(index: index, key: msgpack-value) -> result<option<msgpack-value>, box-error>;
+  export t-max: func(index: index, key: msgpack-value) -> result<option<msgpack-value>, box-error>;
+  export t-count: func(index: index, iter-type: iterator-type, key: msgpack-value) -> result<u64, box-error>;
+}

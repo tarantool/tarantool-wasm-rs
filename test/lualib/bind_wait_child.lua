@@ -1,12 +1,9 @@
 local fiber = require('fiber')
-local fio = require('fio')
 local wasm = require('wasm')
 local utils = require('utils')
 
 fiber.tx_user_pool_size(1)
-local test_dir = utils.get_test_dir()
-local callback_module = wasm.load(fio.pathjoin(test_dir, 'bindings', 'wasm_component_test',
-    'bindings_lua_callback_test', 'python', 'adder.wasm'))
+local callback_module = wasm.load(utils.fixture('callback-python'))
 local bound = wasm.bind(callback_module)
 
 local function invoke_in_fiber(value)
@@ -25,8 +22,7 @@ local function check_invoke(result, expected)
 end
 
 local function nested_calls()
-    local module = wasm.load(fio.pathjoin(test_dir, 'lualib', 'wasm_component_test',
-        'component_exports_test', 'adder.wasm'))
+    local module = wasm.load(utils.fixture('values-c'))
     local echo = wasm.bind(module)['t-string']
     local session = wasm.open_session(module)
     for _, call in ipairs({
@@ -53,8 +49,7 @@ local function nested_calls()
 end
 
 local function next_wait()
-    local module = wasm.load(fio.pathjoin(test_dir, 'lualib', 'wasm_component_test',
-        'component_limits_test', 'adder.wasm'))
+    local module = wasm.load(utils.fixture('limits'))
     -- This export takes long enough to wait for its result and makes no TX calls.
     local work = wasm.bind(module).foo
     local entered, release = fiber.channel(1), fiber.channel(1)

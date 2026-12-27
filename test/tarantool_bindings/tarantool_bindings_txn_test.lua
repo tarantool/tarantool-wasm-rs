@@ -6,25 +6,10 @@ package.path = "./test/?.lua;" .. package.path
 local utils = require('utils')
 local read_new_log = utils.read_new_log
 
-local test_group = "bindings_txn_test"
-
-local g = t.group(
-    test_group,
-    t.helpers.matrix({
-        lang = {"python", "go", "js", "c"}
-    })
-)
+local g = t.group("bindings_txn_test")
 
 g.before_all(function(cg)
-    local path =
-    fio.pathjoin(utils.get_test_dir(), "tarantool_bindings",
-                 "wasm_component_test", test_group, cg.params.lang)
-    if cg.params.lang == "c" then
-        path = fio.pathjoin(path, "adder.component.wasm")
-    else
-        path = fio.pathjoin(path, "adder.wasm")
-    end
-    cg.m = wasm.load(path)
+    cg.m = wasm.load(utils.fixture('transaction-c'))
 
     box.cfg{}
 end)

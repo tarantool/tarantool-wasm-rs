@@ -10,7 +10,7 @@ local g = t.group('bindings_reentrancy_test', {
     {interpreter = true},
 })
 local child_path = fio.pathjoin(utils.get_test_dir(), 'tarantool_bindings',
-    'wasm_component_test', 'bindings_reentrancy_test', 'child.lua')
+    'reentrancy_child.lua')
 
 g.after_each(function(cg)
     if cg.child then cg.child:close() end

@@ -2,6 +2,9 @@ local fio = require('fio')
 local popen = require('popen')
 local t = require('luatest')
 
+package.path = './test/?.lua;' .. package.path
+local utils = require('utils')
+
 local g = t.group('cache', {
     {home = 'missing'},
     {home = 'file'},
@@ -38,10 +41,7 @@ g.test_load_with_unavailable_or_writable_cache = function(cg)
     env.XDG_CACHE_HOME = fio.pathjoin(home, '.cache')
     env.LUA_PATH = package.path
     env.LUA_CPATH = package.cpath
-    env.WASM_COMPONENT = fio.abspath(fio.pathjoin(
-        'test', 'lualib', 'wasm_component_test', 'export_test', 'c',
-        'adder.component.wasm'
-    ))
+    env.WASM_COMPONENT = utils.fixture('values-c')
     env.WASM_ARTIFACT = fio.pathjoin(cg.workdir, 'adder.cwasm')
 
     -- Runtime initialization must happen in a fresh process for each HOME.

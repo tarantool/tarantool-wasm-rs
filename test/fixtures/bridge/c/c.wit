@@ -1,0 +1,36 @@
+package example:bridge;
+
+world c-bridge {
+  // Included type names are not in lexical scope for this world's signatures.
+  include bridge with {
+    space as abi-space,
+    box-tuple as abi-box-tuple,
+    box-error as abi-box-error,
+    msgpack-value as abi-msgpack-value,
+  }
+  import tarantool:tarantool/tuple-format@0.3.0;
+  import tarantool:tarantool/key-def@0.3.0;
+  use tarantool:tarantool/types@0.3.0.{space, box-tuple, tuple-field, box-error, msgpack-value, index, tuple-format, key-def, key-part};
+
+  export t-schema-version: func() -> u32;
+  export t-index-by-name: func(space: space, name: string) -> result<option<index>, box-error>;
+  export t-insert: func(space: space, tup: msgpack-value) -> result<msgpack-value, box-error>;
+  export t-update: func(index: index, key: msgpack-value, ops: msgpack-value) -> result<option<msgpack-value>, box-error>;
+  export t-replace: func(space: space, tup: msgpack-value) -> result<msgpack-value, box-error>;
+  export t-upsert: func(index: index, tup: msgpack-value, ops: msgpack-value) -> result<_, box-error>;
+  export t-delete: func(index: index, key: msgpack-value) -> result<option<msgpack-value>, box-error>;
+  export t-truncate: func(space: space) -> result<_, box-error>;
+
+  export t-field-count: func(t: box-tuple) -> u32;
+  export t-byte-size: func(t: box-tuple) -> u64;
+  export t-format: func(t: box-tuple) -> tuple-format;
+  export t-field: func(t: box-tuple, idx: u32) -> result<option<tuple-field>, box-error>;
+  export t-field-by-path: func(t: box-tuple, path: string) -> result<option<tuple-field>, box-error>;
+  export t-tuple-update: func(t: box-tuple, expr: msgpack-value) -> result<box-tuple, box-error>;
+  export t-tuple-upsert: func(t: box-tuple, expr: msgpack-value) -> result<box-tuple, box-error>;
+  export t-validate: func(t: box-tuple, format: tuple-format) -> result<_, box-error>;
+  export t-compare: func(key-def: key-def, left: box-tuple, right: box-tuple) -> s32;
+  export t-compare-with-key: func(%tuple: box-tuple, key: msgpack-value, key-def: key-def) -> result<s32, box-error>;
+  export t-key-def-new: func(parts: list<key-part>) -> result<key-def, box-error>;
+  export t-tuple-format-default: func() -> tuple-format;
+}

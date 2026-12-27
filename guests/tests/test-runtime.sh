@@ -69,7 +69,7 @@ run_lua() {
     local name=$1 file=$2 timeout=${3:-300}
     local dir="$work/$name"
     mkdir "$dir"
-    ln -s "$root/guests" "$root/test" "$root/.rocks" "$dir/"
+    ln -s "$root/guests" "$root/test" "$root/.rocks" "$root/target" "$dir/"
     pushd "$dir" >/dev/null
     # luatest clears VARDIR on startup, including other runs' files in /tmp/t.
     VARDIR="$PWD/var" run_test "$name" "$timeout_cmd" --kill-after=10s "${timeout}s" \
@@ -105,6 +105,7 @@ for language in "$@"; do
             for file in guests/python/tests/integration/*_test.lua; do
                 run_lua "python-$(basename "$file" .lua)" "$file"
             done
+            "$PYTHON" test/fixtures/build.py counter
             run_lua interpreter test/lualib/interpreter_api_test.lua
             ;;
     esac

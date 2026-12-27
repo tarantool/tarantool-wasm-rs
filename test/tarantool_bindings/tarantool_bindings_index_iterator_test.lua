@@ -18,8 +18,7 @@ g.after_all(function()
     utils.cleanup_logs(fio.cwd())
 end)
 
-local wasm_path = fio.pathjoin(utils.get_test_dir(), "tarantool_bindings", 
-                         "wasm_component_test", "bindings_index_iterator_test", "adder.wasm")
+local wasm_path = utils.fixture('index-c')
 
 g.test_box_iterator = function()
     box.cfg{}

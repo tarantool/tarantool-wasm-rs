@@ -1,0 +1,10 @@
+package example:pipe-txn;
+
+world pipe-txn {
+  import tarantool:tarantool/types@0.3.0;
+  import tarantool:tarantool/transaction@0.3.0;
+  import tarantool:tarantool/database@0.3.0;
+  import tarantool:tarantool/box-tuple@0.3.0;
+
+  export wasi:cli/run@0.2.12;
+}

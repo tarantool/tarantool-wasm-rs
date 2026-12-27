@@ -1,6 +1,5 @@
 local t = require('luatest')
 local wasm = require('wasm')
-local fio = require('fio')
 
 package.path = './test/?.lua;' .. package.path
 local utils = require('utils')
@@ -27,18 +26,12 @@ g.after_each(function(cg)
 end)
 
 g.test_load_http_informational_responses = function(cg)
-    -- Rebuild from the repository root.
-    -- wasm-tools component embed wit/deps/wasi-http-0.2.12.wasm -w imports --dummy \
-    --   --features informational-outbound-responses | wasm-tools component new | \
-    --   wasm-tools strip --all -o test/lualib/wasm_component_test/module_api_test/http.wasm
-    cg.module = wasm.load(fio.pathjoin(utils.get_test_dir(), 'lualib',
-        'wasm_component_test', 'module_api_test', 'http.wasm'))
+    cg.module = wasm.load(utils.fixture('http'))
     t.assert_type(cg.module, 'string')
 end
 
 g.test_large_integers_round_trip_without_rounding = function(cg)
-    cg.module = wasm.load(fio.pathjoin(utils.get_test_dir(), 'lualib',
-        'wasm_component_test', 'export_test', 'c', 'adder.component.wasm'))
+    cg.module = wasm.load(utils.fixture('values-c'))
     local proxy = wasm.bind(cg.module)
     local session = wasm.open_session(cg.module)
     for _, case in ipairs({
@@ -66,12 +59,16 @@ g.test_large_integers_round_trip_without_rounding = function(cg)
 end
 
 g.test_batch_selectors_and_errors = function(cg)
-    cg.module = wasm.load(fio.pathjoin(utils.get_test_dir(), 'lualib',
-        'wasm_component_test', 'component_exports_test', 'adder.wasm'))
+    cg.module = wasm.load(utils.fixture('values-c'))
     local session = wasm.open_session(cg.module)
-    local calls = {{'t-string', 'abc'}, {'docs:adder/nums@0.1.0::t-bool', false}}
-    t.assert_equals(wasm.batch(cg.module, calls), {'abc', false})
-    t.assert_equals(wasm.session_batch(session, calls), {'abc', false})
+    local calls = {
+        {'t-string', 'abc'},
+        {'t-bool', false},
+        {'docs:adder/nums@0.1.0::t-bool', false},
+    }
+    local expected = {'abc', false, true}
+    t.assert_equals(wasm.batch(cg.module, calls), expected)
+    t.assert_equals(wasm.session_batch(session, calls), expected)
     t.assert_error_msg_contains('each call must be table', wasm.batch, cg.module, {42})
     t.assert_error_msg_contains('function name string', wasm.batch, cg.module, {{false}})
     t.assert_error_msg_contains('call function name must be a string',
@@ -80,8 +77,7 @@ g.test_batch_selectors_and_errors = function(cg)
 end
 
 g.test_bound_and_explicit_sessions_keep_independent_state = function(cg)
-    local path = fio.pathjoin(utils.get_test_dir(), 'lualib', 'wasm_component_test',
-                              'session_test', 'adder.wasm')
+    local path = utils.fixture('counter')
     cg.module = wasm.load(path)
     local bound = wasm.bind(cg.module)
     local session = wasm.open_session(cg.module)

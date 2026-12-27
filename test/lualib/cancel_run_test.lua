@@ -49,10 +49,7 @@ g.before_each(function(cg)
     cg.tmpdir = fio.tempdir()
 end)
 
-local wasm_path = fio.pathjoin(
-    utils.get_test_dir(),
-    "lualib", "wasm_component_test", "cancel_run_test", "adder.component.wasm"
-)
+local wasm_path = utils.fixture('command-c')
 
 g.test_cancel_long_running_task = function(cg)
     local out = fio.pathjoin(cg.tmpdir, "out.txt")
@@ -140,5 +137,14 @@ g.test_join_reports_nonzero_exit = function()
     -- The Preview 1 command adapter maps every non-zero proc_exit status to
     -- wasi:cli/exit failure, represented by Wasmtime as I32Exit(1).
     t.assert_str_contains(tostring(err), "WASI command exited with status 1")
+    t.assert(wasm.drop(m))
+end
+
+g.test_join_preserves_preview2_exit_code = function()
+    local m = wasm.load(utils.fixture('exit-preview2'))
+    local handle = wasm.run(m)
+    local ok, err = pcall(wasm.join, handle)
+    t.assert_not(ok)
+    t.assert_str_contains(tostring(err), "WASI command exited with status 7")
     t.assert(wasm.drop(m))
 end

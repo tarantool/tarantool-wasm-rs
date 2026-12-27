@@ -1,29 +1,14 @@
 local t = require('luatest')
 local wasm = require('wasm')
-local fio = require('fio')
 
 package.path = "./test/?.lua;" .. package.path
 local utils = require('utils')
 
-local test_group = "export_test"
-
-local g = t.group(
-    "export_invalid_args_test",
-    t.helpers.matrix({
-        lang = {"python", "go", "c", "js"}
-    })
-)
+-- The host checks and converts arguments before dispatching to any guest.
+local g = t.group('export_invalid_args_test')
 
 g.before_all(function(cg)
-    local path =
-        fio.pathjoin(utils.get_test_dir(), "lualib",
-                     "wasm_component_test", test_group, cg.params.lang)
-    if cg.params.lang == "c" then
-        path = fio.pathjoin(path, "adder.component.wasm")
-    else
-        path = fio.pathjoin(path, "adder.wasm")
-    end
-    cg.m = wasm.load(path)
+    cg.m = wasm.load(utils.fixture('values-c'))
 end)
 
 -- boolean

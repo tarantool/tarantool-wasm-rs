@@ -158,7 +158,11 @@ install-luatest:
         echo "luatest already installed"; \
     fi
 
-test *args:
+# Reuse the WIT dependencies prepared by the default build.
+fixtures *targets:
+    python3 test/fixtures/build.py "$@"
+
+test *args: (fixtures (if env("TWR_TEST_ABI", "0") == "1" { "all" } else { "core" }))
     PATH="$PWD/.rocks/bin:$PATH" luatest -v -l luatest.log "$@"
 
 # Test prebuilt SDKs (rust, csharp, go, js, python). Defaults to all SDKs and compatibility.

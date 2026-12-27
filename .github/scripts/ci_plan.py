@@ -98,6 +98,8 @@ def plan(event, ref, paths=()):
         jobs.add('macos')
     if 'distrib' in suites:
         jobs.update({'release', 'distrib'})
+    if jobs & {'debug', 'distrib', 'macos'}:
+        jobs.add('fixtures')
     if 'sdk' in suites:
         jobs.update({'release', 'ssl'})
         languages.update(LANGUAGES)

@@ -1,0 +1,1 @@
+msgpack==1.0.3 --hash=sha256:51fdc7fb93615286428ee7758cecc2f374d5ff363bdd884c7ea622a7a327a81e

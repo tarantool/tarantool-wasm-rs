@@ -29,6 +29,10 @@ jobs:
       - uses: ./.github/actions/setup-tarantool
         with:
           version: ${{ matrix.version || '3' }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-fixtures
+          path: target/test-fixtures/dist
       - name: Run all tests
         run: timeout --kill-after=10s 1800s luatest -v -l luatest.log
       - uses: actions/upload-artifact@v4

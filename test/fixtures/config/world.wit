@@ -1,0 +1,13 @@
+package example:config;
+
+world config {
+  export t-stdout: func(msg: string);
+  export t-stdin: func();
+  export t-stderr: func();
+  export t-env: func() -> string;
+  export t-preopen: func();
+  export t-args: func();
+  export t-inherit-env: func() -> string;
+  export foo: func(host: string, port: s16) -> bool;
+  export wasi:cli/run@0.2.12;
+}

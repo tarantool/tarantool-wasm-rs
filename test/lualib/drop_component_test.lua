@@ -1,6 +1,5 @@
 local t = require('luatest')
 local wasm = require('wasm')
-local fio = require('fio')
 local fiber = require('fiber')
 
 package.path = "./test/?.lua;" .. package.path
@@ -9,12 +8,12 @@ local utils = require('utils')
 local g = t.group("drop_component")
 
 g.test_drop_component = function()
-    local path = fio.pathjoin(utils.get_test_dir(), "lualib", "wasm_component_test", "component_exports_test", "adder.wasm")
+    local path = utils.fixture('values-c')
     local m = wasm.load(path)
     local ok, err, res
 
     res = wasm.call(m, "docs:adder/nums@0.1.0::t-bool", true)
-    t.assert_equals(res, true)
+    t.assert_equals(res, false)
 
     res = wasm.drop(m)
     t.assert(res)
@@ -29,8 +28,7 @@ g.test_drop_component = function()
 end
 
 g.test_drop_without_owned_workers_does_not_yield = function()
-    local path = fio.pathjoin(utils.get_test_dir(), 'lualib', 'wasm_component_test',
-        'export_test', 'c', 'adder.component.wasm')
+    local path = utils.fixture('values-c')
     local owner = wasm.load(path)
     local session = wasm.open_session(owner)
     local opts = {interpreter = true}

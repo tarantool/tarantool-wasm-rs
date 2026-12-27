@@ -1,0 +1,5 @@
+package example:values;
+world go-values {
+  include values;
+  include wasi:cli/imports@0.2.12;
+}

@@ -28,12 +28,9 @@ g.test_txn_survives_pipe_round_trips = function(cg)
     if cg.params.scenario == 'iterator_error' then
         t.tarantool.skip_if_not_debug()
     end
-    local root = fio.abspath(fio.pathjoin(utils.get_test_dir(), '..'))
-    local child_script = fio.pathjoin(root,
-        'test/tarantool_bindings/wasm_component_test/bindings_pipe_txn_test/child.lua')
+    local child_script = fio.pathjoin(utils.get_test_dir(), 'tarantool_bindings', 'pipe_txn_child.lua')
     cg.workdir = fio.tempdir()
     local env = os.environ()
-    env.WASM_REPO = root
     env.WASM_TXN_WORKDIR = cg.workdir
     env.WASM_TXN_SCENARIO = cg.params.scenario
     env.WASM_TXN_ENGINE = cg.params.engine

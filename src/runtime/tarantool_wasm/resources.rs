@@ -376,7 +376,7 @@ mod tests {
         let engine = Engine::new(wasmtime::Config::new().consume_fuel(true))?;
         let component = Component::new(
             &engine,
-            include_bytes!("../../../test/lualib/wasm_component_test/resource_test/fuel.wasm"),
+            include_bytes!("../../../test/fixtures/wat/fuel.wat"),
         )?;
         let mut store = Store::new(&engine, ());
         store.set_fuel(1000)?;

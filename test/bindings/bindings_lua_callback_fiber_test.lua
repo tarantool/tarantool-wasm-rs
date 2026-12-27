@@ -6,8 +6,7 @@ package.path = './test/?.lua;' .. package.path
 local utils = require('utils')
 
 local g = t.group('bindings_lua_callback_fiber_test')
-local child_path = fio.pathjoin(utils.get_test_dir(), 'bindings',
-    'wasm_component_test', 'bindings_lua_callback_test', 'child.lua')
+local child_path = fio.pathjoin(utils.get_test_dir(), 'bindings', 'bindings_lua_callback_child.lua')
 
 g.after_each(function(cg)
     if cg.child then cg.child:close() end

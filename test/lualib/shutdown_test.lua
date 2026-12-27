@@ -14,12 +14,10 @@ g.after_each(function(cg)
 end)
 
 g.test_workers_are_joined_before_shutdown = function(cg)
-    local root = fio.abspath(fio.pathjoin(utils.get_test_dir(), '..'))
     local child_script = fio.pathjoin(
         utils.get_test_dir(), 'lualib', 'shutdown_child.lua'
     )
     local env = os.environ()
-    env.WASM_REPO = root
     env.LUA_PATH = package.path
     env.LUA_CPATH = package.cpath
 

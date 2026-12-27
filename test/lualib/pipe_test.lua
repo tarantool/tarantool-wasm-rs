@@ -2,8 +2,11 @@ local t = require('luatest')
 local wasm = require('wasm')
 local fiber = require('fiber')
 
+package.path = './test/?.lua;' .. package.path
+local utils = require('utils')
+
 local g = t.group('pipe')
-local wasm_path = 'test/lualib/wasm_component_test/cancel_run_test/adder.component.wasm'
+local wasm_path = utils.fixture('command-c')
 
 g.before_each(function(cg)
     cg.module = wasm.load(wasm_path, {

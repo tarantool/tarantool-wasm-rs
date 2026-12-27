@@ -6,14 +6,7 @@ package.path = './test/?.lua;' .. package.path
 local utils = require('utils')
 
 local g = t.group('runtime_stats')
-local source = fio.pathjoin(
-    utils.get_test_dir(),
-    'lualib',
-    'wasm_component_test',
-    'export_test',
-    'c',
-    'adder.component.wasm'
-)
+local source = utils.fixture('values-c')
 
 local function copy_file(source_path, target_path)
     local input = assert(io.open(source_path, 'rb'))
