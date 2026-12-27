@@ -1,14 +1,13 @@
 //! WebAssembly component bindings for Tarantool internals.
 //!
-//! The `bindgen!` macro below generates high level Rust interfaces for the
-//! component world used by the runtime. Custom implementations are provided for
-//! iterators so they can interact with Tarantool's native types.
+//! Generate the interfaces implemented by this host. Wasmtime supplies
+//! the standard WASI bindings separately.
 
 use crate::ffi;
 use wasmtime::component::bindgen;
 
 bindgen!({
-    world: "adder",
+    world: "host-bindings",
     imports: {
         default: async,
         "tarantool:tarantool/box-tuple.retain": async | trappable,
@@ -23,7 +22,6 @@ bindgen!({
         "tarantool:tarantool/tuple-format.retain": async | trappable,
         "tarantool:tarantool/tuple-format.release": async | trappable,
     },
-    exports: { default: async },
     with: {
         "docs:adder/lua-callback.handler": LuaCallbackHandler,
         "tarantool:tarantool/index.iterator": IndexIteratorImpl,

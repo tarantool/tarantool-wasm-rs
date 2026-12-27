@@ -132,10 +132,10 @@ impl RuntimeState {
         self.linkers[usize::from(use_fuel)]
             .get_or_init(|| {
                 let engine = Engine::new(&runtime_config(use_fuel, self.cache.clone()))?;
-                Ok(build_runtime_linker(&engine))
+                build_runtime_linker(&engine)
             })
             .as_ref()
-            .map_err(|err| anyhow!("failed to initialize Wasmtime engine: {err:#}"))
+            .map_err(|err| anyhow!("failed to initialize Wasmtime runtime: {err:#}"))
     }
 
     pub(super) fn increment_epochs(&self) {
