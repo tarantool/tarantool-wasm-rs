@@ -214,7 +214,7 @@ for (const [wit, sdk] of Object.entries(coverage)) {
   }
 }
 // Compare packaged extra interfaces byte-for-byte with the maintained ABI.
-const host = readFileSync(root + '../../wit/adder.wit', 'utf8');
+const host = readFileSync(root + '../../wit/host.wit', 'utf8');
 assert.equal(
     runtime,
     'package docs:adder@0.1.3;\n\n' +

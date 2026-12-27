@@ -11,7 +11,8 @@ This document explains the internal structure of the project, the main APIs and 
 - `test/` – Lua tests executed via `luatest`.
 - `scripts/` – helper scripts used by `just` tasks.
 - `third-party/` – git submodules with WASI TLS.
-- `wit/` – local WIT interface files used by the examples and tests.
+- `wit/host.wit` – the `host-bindings` world for Tarantool, Lua callbacks and zlib.
+- `wit/adder.wit` – the `adder` world combines `host-bindings` with WASI imports and guest exports.
 - `justfile` – automation tasks for building the project and running tests.
 - `wkg.toml` / `wkg.lock` – configuration for the `wkg` package manager used to fetch WIT dependencies.
 
