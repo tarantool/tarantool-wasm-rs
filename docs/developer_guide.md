@@ -175,6 +175,14 @@ and the Tarantool resource bridge with Go, JavaScript and Python guests.
 See [Lua test components](../test/fixtures/README.md) for selective builds,
 WIT updates and caching.
 
+Use `luacheck test` to check the Lua tests, including the 80-character
+line limit. On Ubuntu, install the `lua-check` package. Name test files
+`<subject>_test.lua` under `test/bindings` or `test/lualib` and use
+`t.group()` to derive the group name from the path. For example,
+`just test test/bindings/session_test.lua` runs the `bindings.session`
+group. Tests that inspect server logs use `luatest.server` and
+`server:grep_log()` so they can run without a shared log file.
+
 ## Contribution guidelines
 
 - Format Rust code with `cargo fmt -- --check` before committing.

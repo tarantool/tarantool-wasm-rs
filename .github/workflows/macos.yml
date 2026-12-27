@@ -72,8 +72,7 @@ jobs:
           result=0
           for test_file in "${tests[@]}"; do
             echo "::group::$test_file"
-            rm -f luatest.log
-            if ! gtimeout --kill-after=10s 300s luatest -v -l luatest.log "$test_file"; then
+            if ! gtimeout --kill-after=10s 300s luatest -v "$test_file"; then
               result=1
             fi
             echo "::endgroup::"

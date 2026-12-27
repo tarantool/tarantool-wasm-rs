@@ -1,11 +1,9 @@
 local t = require('luatest')
 local wasm = require('wasm')
 local fiber = require('fiber')
+local utils = require('test.utils')
 
-package.path = './test/?.lua;' .. package.path
-local utils = require('utils')
-
-local g = t.group('wit_resources')
+local g = t.group()
 
 local resource_component = utils.fixture('resources-python')
 
@@ -72,22 +70,15 @@ g.test_resources_cannot_cross_instances = function(cg)
     local other = wasm.bind(cg.module)
     local counter = cg.counters.counter.new(9)
 
-    local ok, err = pcall(
-        other['test:resources/counters@0.1.0'].peek,
-        counter
-    )
+    local ok, err = pcall(other['test:resources/counters@0.1.0'].peek, counter)
     t.assert_not(ok)
     t.assert_str_contains(tostring(err), 'different WASM instance')
     t.assert(counter:drop())
 end
 
 g.test_interpreter_bindings_share_resources = function()
-    local first_module = wasm.load(
-        resource_component, {interpreter = true}
-    )
-    local second_module = wasm.load(
-        resource_component, {interpreter = true}
-    )
+    local first_module = wasm.load(resource_component, {interpreter = true})
+    local second_module = wasm.load(resource_component, {interpreter = true})
     local first = wasm.bind(first_module)
     local second = wasm.bind(second_module)
     local first_counters = first['test:resources/counters@0.1.0']
@@ -96,33 +87,28 @@ g.test_interpreter_bindings_share_resources = function()
     local counter = first_counters.counter.new(21)
     t.assert_equals(second_counters.peek(counter), 21)
 
-    local ok, err = pcall(
-        first_counters.counter.sum,
-        counter,
-        'not-a-resource'
-    )
+    local ok, err = pcall(first_counters.counter.sum, counter, 'not-a-resource')
     t.assert_not(ok)
     t.assert_str_contains(tostring(err), 'WIT resource')
     t.assert_equals(first_counters.peek(counter), 21)
 
-    t.assert(wasm.interpreter_exec(first_module, [[
+    t.assert(wasm.interpreter_exec(
+        first_module,
+        [[
 def read_latest():
     return latest_value()
-]]))
+]]
+    ))
     t.assert_equals(second.interpreter_call('read_latest'), 21)
 
     t.assert_equals(counter:add(1), 22)
-    t.assert_equals(
-        wasm.interpreter_call(second_module, 'read_latest'), 22
-    )
+    t.assert_equals(wasm.interpreter_call(second_module, 'read_latest'), 22)
 
     t.assert(second.interpreter_exec([[
 def double_latest():
     return add_to_latest(latest_value())
 ]]))
-    t.assert_equals(
-        wasm.interpreter_call(first_module, 'double_latest'), 44
-    )
+    t.assert_equals(wasm.interpreter_call(first_module, 'double_latest'), 44)
     t.assert_equals(counter:get(), 44)
 
     t.assert(wasm.drop(first_module))
@@ -136,7 +122,8 @@ end
 
 g.test_interpreter_export_recovery_keeps_resource_ids_distinct = function()
     local module = wasm.load(resource_component, {
-        interpreter = true, inherit_stderr = false,
+        interpreter = true,
+        inherit_stderr = false,
     })
     local counters = wasm.bind(module)['test:resources/counters@0.1.0']
     local previous = counters.counter.new(11)
@@ -147,7 +134,9 @@ g.test_interpreter_export_recovery_keeps_resource_ids_distinct = function()
     t.assert(previous:is_alive())
 
     -- The guest traps while returning a value larger than u32.
-    t.assert_error_msg_contains('error while executing at wasm', consume, consumed, 4294967295)
+    t.assert_error_msg_contains(
+        'error while executing at wasm', consume, consumed, 4294967295
+    )
     t.assert_not(consumed:is_alive())
     local current = counters.counter.new(17)
     -- A stale handle must never alias a resource in the replacement instance.
@@ -162,12 +151,10 @@ end
 g.test_explicit_session_api = function(cg)
     local session = wasm.open_session(cg.module)
     local selector = 'test:resources/counters@0.1.0::'
-    local first = wasm.session_call(
-        session, selector .. '[constructor]counter', 11
-    )
-    local second = wasm.session_call(
-        session, selector .. '[constructor]counter', 13
-    )
+    local first =
+        wasm.session_call(session, selector .. '[constructor]counter', 11)
+    local second =
+        wasm.session_call(session, selector .. '[constructor]counter', 13)
 
     local ok, err = pcall(
         wasm.session_call,
@@ -178,14 +165,10 @@ g.test_explicit_session_api = function(cg)
     )
     t.assert_not(ok)
     t.assert_str_contains(tostring(err), 'WIT resource')
-    t.assert_equals(
-        wasm.session_call(session, selector .. 'peek', first),
-        11
-    )
+    t.assert_equals(wasm.session_call(session, selector .. 'peek', first), 11)
 
-    local restored = wasm.session_call(
-        session, selector .. '[constructor]counter', 19
-    )
+    local restored =
+        wasm.session_call(session, selector .. '[constructor]counter', 19)
     ok, err = pcall(
         wasm.session_call,
         session,
@@ -197,12 +180,14 @@ g.test_explicit_session_api = function(cg)
     t.assert_str_contains(tostring(err), 'expected u32')
     t.assert(restored:is_alive())
     t.assert_equals(
-        wasm.session_call(session, selector .. 'peek', restored),
-        19
+        wasm.session_call(session, selector .. 'peek', restored), 19
     )
     t.assert_equals(
         wasm.session_call(
-            session, selector .. 'consume-with-delta', restored, 4
+            session,
+            selector .. 'consume-with-delta',
+            restored,
+            4
         ),
         23
     )
@@ -214,10 +199,11 @@ g.test_explicit_session_api = function(cg)
     })
     t.assert_equals(values, {11, 24})
 
-    local consumed = wasm.session_call(
-        session, selector .. '[constructor]counter', 17
+    local consumed =
+        wasm.session_call(session, selector .. '[constructor]counter', 17)
+    t.assert_equals(
+        wasm.session_call(session, selector .. 'consume', consumed), 17
     )
-    t.assert_equals(wasm.session_call(session, selector .. 'consume', consumed), 17)
     t.assert_not(consumed:is_alive())
 
     t.assert(first:drop())
@@ -228,11 +214,20 @@ end
 g.test_integer_overflow_restores_owned_argument = function(cg)
     local session = wasm.open_session(cg.module)
     local selector = 'test:resources/counters@0.1.0::'
-    local counter = wasm.session_call(session, selector .. '[constructor]counter', 42)
-    t.assert_error_msg_contains('out of range for u32', wasm.session_call,
-        session, selector .. 'consume-with-delta', counter, 4294967296)
+    local counter =
+        wasm.session_call(session, selector .. '[constructor]counter', 42)
+    t.assert_error_msg_contains(
+        'out of range for u32',
+        wasm.session_call,
+        session,
+        selector .. 'consume-with-delta',
+        counter,
+        4294967296
+    )
     t.assert(counter:is_alive())
-    t.assert_equals(wasm.session_call(session, selector .. 'consume', counter), 42)
+    t.assert_equals(
+        wasm.session_call(session, selector .. 'consume', counter), 42
+    )
     t.assert_not(counter:is_alive())
     t.assert(wasm.close_session(session))
 end
@@ -241,9 +236,14 @@ g.test_failed_batch_only_consumes_transferred_resources = function(cg)
     local session = wasm.open_session(cg.module)
     local selector = 'test:resources/counters@0.1.0::'
     local function counter(value)
-        return wasm.session_call(session, selector .. '[constructor]counter', value)
+        return wasm.session_call(
+            session,
+            selector .. '[constructor]counter',
+            value
+        )
     end
-    local consumed, borrowed, restored, skipped = counter(11), counter(12), counter(13), counter(14)
+    local consumed, borrowed, restored, skipped =
+        counter(11), counter(12), counter(13), counter(14)
     local last = counter(15)
     local ok, err = pcall(wasm.session_batch, session, {
         {selector .. 'consume', last},
@@ -259,11 +259,14 @@ g.test_failed_batch_only_consumes_transferred_resources = function(cg)
     t.assert(borrowed:is_alive())
     t.assert(restored:is_alive())
     t.assert(skipped:is_alive())
-    t.assert_equals(wasm.session_batch(session, {
-        {selector .. 'consume', borrowed},
-        {selector .. 'consume', restored},
-        {selector .. 'consume', skipped},
-    }), {12, 13, 14})
+    t.assert_equals(
+        wasm.session_batch(session, {
+            {selector .. 'consume', borrowed},
+            {selector .. 'consume', restored},
+            {selector .. 'consume', skipped},
+        }),
+        {12, 13, 14}
+    )
     t.assert_not(borrowed:is_alive())
     t.assert_not(restored:is_alive())
     t.assert_not(skipped:is_alive())
@@ -272,7 +275,9 @@ end
 
 g.test_close_invalidates_session_resources = function(cg)
     local session = wasm.open_session(cg.module)
-    local counter = wasm.session_call(session, 'test:resources/counters@0.1.0::[constructor]counter', 1)
+    local counter = wasm.session_call(
+        session, 'test:resources/counters@0.1.0::[constructor]counter', 1
+    )
     t.assert(wasm.close_session(session))
     t.assert_not(counter:is_alive())
     t.assert_not(counter:drop())
@@ -294,13 +299,19 @@ g.test_fuel_per_destructor = function()
     local session = wasm.open_session(module)
     -- Each destructor fits the budget. Seven together exceed it.
     local jobs = {}
-    for i = 1, 7 do jobs[i] = {'mk'} end
+    for i = 1, 7 do
+        jobs[i] = {'mk'}
+    end
     jobs[8] = {'read', 1}
-    t.assert_error_msg_contains('argument count mismatch', wasm.session_batch, session, jobs)
+    t.assert_error_msg_contains(
+        'argument count mismatch', wasm.session_batch, session, jobs
+    )
     t.assert_equals(wasm.session_call(session, 'read'), 3)
     jobs[8] = nil
     local handles = wasm.session_batch(session, jobs)
-    for _, handle in ipairs(handles) do t.assert(handle:drop()) end
+    for _, handle in ipairs(handles) do
+        t.assert(handle:drop())
+    end
     local remaining = wasm.session_batch(session, jobs)
     t.assert(wasm.close_session(session))
     t.assert_not(remaining[1]:is_alive())
@@ -308,10 +319,15 @@ g.test_fuel_per_destructor = function()
 end
 
 g.test_interpreter_recovers_from_destructor_trap = function()
-    local module = wasm.load(fuel_component, {interpreter = true, max_instructions = 100})
+    local module = wasm.load(
+        fuel_component,
+        {interpreter = true, max_instructions = 100}
+    )
     local bound = wasm.bind(module)
     local first, second = bound.mk(), bound.mk()
-    t.assert_error_msg_contains('error while executing at wasm', first.drop, first)
+    t.assert_error_msg_contains(
+        'error while executing at wasm', first.drop, first
+    )
     t.assert_not(first:is_alive())
     t.assert_not(second:is_alive())
     t.assert_equals(bound.read(), 3)
@@ -323,7 +339,8 @@ g.test_cleanup_trap_preserves_batch_error = function()
     local module = wasm.load(fuel_component, {max_instructions = 100})
     local session = wasm.open_session(module)
     local previous = wasm.session_call(session, 'mk')
-    local ok, err = pcall(wasm.session_batch, session, {{'mk'}, {'read', 1}})
+    local ok, err =
+        pcall(wasm.session_batch, session, {{'mk'}, {'read', 1}})
     t.assert_error_msg_contains('is closed', wasm.session_call, session, 'read')
     t.assert_not(ok)
     t.assert_str_contains(tostring(err), 'argument count mismatch')
@@ -336,11 +353,18 @@ end
 g.test_session_call_trap_after_ownership_transfer = function(cg)
     local session = wasm.open_session(cg.module, {inherit_stderr = false})
     local selector = 'test:resources/counters@0.1.0::'
-    local counter = wasm.session_call(session, selector .. '[constructor]counter', 42)
-    local other = wasm.session_call(session, selector .. '[constructor]counter', 11)
+    local counter =
+        wasm.session_call(session, selector .. '[constructor]counter', 42)
+    local other =
+        wasm.session_call(session, selector .. '[constructor]counter', 11)
     -- The guest consumes the counter before its result overflows u32.
-    local ok, err = pcall(wasm.session_call, session,
-        selector .. 'consume-with-delta', counter, 4294967295)
+    local ok, err = pcall(
+        wasm.session_call,
+        session,
+        selector .. 'consume-with-delta',
+        counter,
+        4294967295
+    )
     t.assert_not(ok)
     t.assert_str_contains(tostring(err), 'error while executing at wasm')
     t.assert_not(counter:is_alive())
@@ -356,7 +380,8 @@ end
 g.test_batch_trap_after_ownership_transfer = function(cg)
     local session = wasm.open_session(cg.module, {inherit_stderr = false})
     local selector = 'test:resources/counters@0.1.0::'
-    local counter = wasm.session_call(session, selector .. '[constructor]counter', 42)
+    local counter =
+        wasm.session_call(session, selector .. '[constructor]counter', 42)
     -- The guest consumes the counter before its result overflows u32.
     local ok, err = pcall(wasm.session_batch, session, {
         {selector .. 'consume-with-delta', counter, 4294967295},
@@ -370,15 +395,20 @@ end
 g.test_drop_queued_after_consume_does_not_revive_resource = function(cg)
     local session = wasm.open_session(cg.module)
     local selector = 'test:resources/counters@0.1.0::'
-    local counter = wasm.session_call(session, selector .. '[constructor]counter', 42)
+    local counter =
+        wasm.session_call(session, selector .. '[constructor]counter', 42)
     local calls = {}
-    for i = 1, 500 do calls[i] = {selector .. 'peek', counter} end
+    for i = 1, 500 do
+        calls[i] = {selector .. 'peek', counter}
+    end
     local batch, consumed = fiber.channel(1), fiber.channel(1)
     fiber.create(function()
         batch:put({pcall(wasm.session_batch, session, calls)})
     end)
     fiber.create(function()
-        consumed:put({pcall(wasm.session_call, session, selector .. 'consume', counter)})
+        consumed:put({
+            pcall(wasm.session_call, session, selector .. 'consume', counter),
+        })
     end)
     local ok, released = pcall(counter.drop, counter)
     t.assert(assert(batch:get(5))[1])
@@ -392,9 +422,8 @@ end
 g.test_cancelled_session_call_still_records_consumed_resource = function(cg)
     local session = wasm.open_session(cg.module)
     local selector = 'test:resources/counters@0.1.0::'
-    local counter = wasm.session_call(
-        session, selector .. '[constructor]counter', 42
-    )
+    local counter =
+        wasm.session_call(session, selector .. '[constructor]counter', 42)
     local calls = {}
     for _ = 1, 2000 do
         table.insert(calls, {selector .. 'peek', counter})

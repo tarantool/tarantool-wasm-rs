@@ -1,6 +1,6 @@
 local fiber = require('fiber')
 local wasm = require('wasm')
-local utils = require('utils')
+local utils = require('test.utils')
 
 fiber.tx_user_pool_size(1)
 local callback_module = wasm.load(utils.fixture('callback-python'))
@@ -9,7 +9,9 @@ local bound = wasm.bind(callback_module)
 local function invoke_in_fiber(value)
     local done = fiber.channel(1)
     fiber.new(function()
-        done:put({pcall(bound.invoke, 'bind-wait-test', utils.enc({value = value}))})
+        done:put({
+            pcall(bound.invoke, 'bind-wait-test', utils.enc({value = value})),
+        })
     end)
     return done
 end
@@ -27,8 +29,12 @@ local function nested_calls()
     local session = wasm.open_session(module)
     for _, call in ipairs({
         echo,
-        function(value) return wasm.session_call(session, 't-string', value) end,
-        function(value) return wasm.session_batch(session, {{'t-string', value}})[1] end,
+        function(value)
+            return wasm.session_call(session, 't-string', value)
+        end,
+        function(value)
+            return wasm.session_batch(session, {{'t-string', value}})[1]
+        end,
     }) do
         local callback_fiber
         wasm.register_callback('bind-wait-test', function(request)
@@ -38,7 +44,7 @@ local function nested_calls()
         local done = invoke_in_fiber('hello')
         local result = done:get(5)
         if result == nil and callback_fiber then
-            -- Unblock the old wait so the child can report the failure and exit.
+            -- Unblock the old wait so the child can report the failure.
             callback_fiber:wakeup()
             done:get(5)
         end
@@ -50,7 +56,7 @@ end
 
 local function next_wait()
     local module = wasm.load(utils.fixture('limits'))
-    -- This export takes long enough to wait for its result and makes no TX calls.
+    -- This long-running export makes no TX calls.
     local work = wasm.bind(module).foo
     local entered, release = fiber.channel(1), fiber.channel(1)
     wasm.register_callback('bind-wait-test', function(request)
@@ -81,7 +87,10 @@ local function next_wait()
     assert(sleeping, 'bound call did not finish')
     local elapsed = assert(sleep_done:get(5), 'caller did not finish sleeping')
     check_invoke(invoke_done:get(5), 'unblocked')
-    assert(elapsed >= 0.4, ('later sleep was interrupted after %.3fs'):format(elapsed))
+    assert(
+        elapsed >= 0.4,
+        ('later sleep was interrupted after %.3fs'):format(elapsed)
+    )
     assert(wasm.drop(module))
 end
 

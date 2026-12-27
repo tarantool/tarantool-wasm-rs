@@ -1,10 +1,8 @@
 local t = require('luatest')
 local wasm = require('wasm')
+local utils = require('test.utils')
 
-package.path = "./test/?.lua;" .. package.path
-local utils = require('utils')
-
-local g = t.group('bindings_lua_callback_test')
+local g = t.group()
 local path = utils.fixture('callback-python')
 
 g.before_all(function(cg)
@@ -84,18 +82,36 @@ g.test_callback_replacement = function(cg)
     t.assert_equals(cg.first.acquire('http-handler')[1], true)
     t.assert_equals(cg.second.acquire('http-handler')[1], true)
 
-    wasm.register_callback('http-handler', function() return 'first' end)
+    wasm.register_callback('http-handler', function()
+        return 'first'
+    end)
     local payload = utils.enc({})
-    t.assert_equals(utils.dec(cg.first.invoke('http-handler', payload)[2]), 'first')
-    t.assert_equals(utils.dec(cg.second.invoke('http-handler', payload)[2]), 'first')
+    t.assert_equals(
+        utils.dec(cg.first.invoke('http-handler', payload)[2]),
+        'first'
+    )
+    t.assert_equals(
+        utils.dec(cg.second.invoke('http-handler', payload)[2]),
+        'first'
+    )
 
-    wasm.register_callback('http-handler', function() return 'second' end)
-    t.assert_equals(utils.dec(cg.first.invoke('http-handler', payload)[2]), 'second')
-    t.assert_equals(utils.dec(cg.second.invoke('http-handler', payload)[2]), 'second')
+    wasm.register_callback('http-handler', function()
+        return 'second'
+    end)
+    t.assert_equals(
+        utils.dec(cg.first.invoke('http-handler', payload)[2]),
+        'second'
+    )
+    t.assert_equals(
+        utils.dec(cg.second.invoke('http-handler', payload)[2]),
+        'second'
+    )
 end
 
 g.test_unregister_callback = function(cg)
-    wasm.register_callback('http-handler', function() return true end)
+    wasm.register_callback('http-handler', function()
+        return true
+    end)
     t.assert_equals(cg.first.acquire('http-handler')[1], true)
     t.assert(wasm.unregister_callback('http-handler'))
     t.assert_not(wasm.unregister_callback('http-handler'))
@@ -110,7 +126,9 @@ g.test_unregister_callback = function(cg)
 end
 
 g.test_resource_drop_does_not_unregister_callback = function(cg)
-    wasm.register_callback('http-handler', function() return 'still-live' end)
+    wasm.register_callback('http-handler', function()
+        return 'still-live'
+    end)
     t.assert_equals(cg.first.acquire('http-handler')[1], true)
 
     cg.first.release('http-handler')
@@ -142,15 +160,18 @@ end
 g.test_cyclic_reentrant_call_is_rejected = function(cg)
     wasm.register_callback('cycle-handler', function(request)
         if request.hop == 1 then
-            local nested = cg.second.invoke(
-                'cycle-handler', utils.enc({hop = 2})
-            )
-            if not nested[1] then error(nested[2]) end
+            local nested =
+                cg.second.invoke('cycle-handler', utils.enc({hop = 2}))
+            if not nested[1] then
+                error(nested[2])
+            end
             return nested
         end
 
         local nested = cg.first.invoke('cycle-handler', utils.enc({hop = 3}))
-        if not nested[1] then error(nested[2]) end
+        if not nested[1] then
+            error(nested[2])
+        end
         return nested
     end)
 
@@ -161,7 +182,9 @@ end
 
 g.test_stateless_recursion_fails_without_worker_deadlock = function(cg)
     wasm.register_callback('cycle-handler', function(request)
-        if request.hop >= 64 then return request end
+        if request.hop >= 64 then
+            return request
+        end
 
         local nested = wasm.call(
             cg.first_module,
@@ -169,7 +192,9 @@ g.test_stateless_recursion_fails_without_worker_deadlock = function(cg)
             'cycle-handler',
             utils.enc({hop = request.hop + 1})
         )
-        if not nested[1] then error(nested[2]) end
+        if not nested[1] then
+            error(nested[2])
+        end
         return utils.dec(nested[2])
     end)
 
@@ -189,7 +214,9 @@ end
 g.test_interpreter_reentrant_call_is_rejected = function(cg)
     wasm.register_callback('http-handler', function()
         local nested = cg.interpreter.invoke('http-handler', utils.enc({}))
-        if not nested[1] then error(nested[2]) end
+        if not nested[1] then
+            error(nested[2])
+        end
         return nested
     end)
 
@@ -205,9 +232,7 @@ g.test_callback_can_yield_tarantool_fiber = function(cg)
         return request.value + 1
     end)
 
-    local result = cg.first.invoke(
-        'yield-handler', utils.enc({value = 41})
-    )
+    local result = cg.first.invoke('yield-handler', utils.enc({value = 41}))
     t.assert_equals(result[1], true)
     t.assert_equals(utils.dec(result[2]), 42)
 end
@@ -219,9 +244,7 @@ g.test_callback_can_sleep_tarantool_fiber = function(cg)
         return request.value + 1
     end)
 
-    local result = cg.first.invoke(
-        'yield-handler', utils.enc({value = 41})
-    )
+    local result = cg.first.invoke('yield-handler', utils.enc({value = 41}))
     t.assert_equals(result[1], true)
     t.assert_equals(utils.dec(result[2]), 42)
 end
@@ -233,9 +256,8 @@ g.test_callback_coroutine_is_resumed_until_completion = function(cg)
         return request.value + 1
     end)
 
-    local result = cg.first.invoke(
-        'coroutine-handler', utils.enc({value = 41})
-    )
+    local result =
+        cg.first.invoke('coroutine-handler', utils.enc({value = 41}))
     t.assert_equals(result[1], true)
     t.assert_equals(utils.dec(result[2]), 42)
 end
@@ -243,7 +265,9 @@ end
 g.test_callback_timeout_interrupts_lua_code = function(cg)
     wasm.register_callback('timeout-handler', function()
         local value = 0
-        while true do value = value + 1 end
+        while true do
+            value = value + 1
+        end
     end, {timeout_ms = 10})
 
     local result = cg.first.invoke('timeout-handler', utils.enc({}))
@@ -264,12 +288,9 @@ g.test_callback_timeout_is_checked_after_fiber_sleep = function(cg)
 end
 
 g.test_callback_timeout_must_be_positive = function()
-    local ok, err = pcall(
-        wasm.register_callback,
-        'timeout-handler',
-        function() return true end,
-        {timeout_ms = 0}
-    )
+    local ok, err = pcall(wasm.register_callback, 'timeout-handler', function()
+        return true
+    end, {timeout_ms = 0})
     t.assert_not(ok)
     t.assert_str_contains(tostring(err), 'must be greater than zero')
 end

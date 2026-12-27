@@ -606,7 +606,7 @@ cargo clippy --all-targets --all-features
 The native release build is produced with `just build-release` at
 `target/release/libtarantool_wasm_rs.so` on Linux or
 `target/release/libtarantool_wasm_rs.dylib` on macOS and installed into `.rocks`.
-Use `just test test/lualib/exports_args_test.lua` to run a single test file.
+Use `just test test/lualib/values_test.lua` to run a single test file.
 
 ## Documentation
 

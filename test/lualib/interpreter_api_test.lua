@@ -1,23 +1,13 @@
 local t = require('luatest')
 local wasm = require('wasm')
-local fio = require('fio')
+local utils = require('test.utils')
 
-package.path = "./test/?.lua;" .. package.path
-local utils = require('utils')
+local g = t.group()
 
-local g = t.group('interpreter_api')
-
-local wasm_path = fio.pathjoin(
-    utils.get_test_dir(),
-    '..',
-    'guests',
-    'python',
-    'interpreter',
-    'adder.wasm'
-)
+local wasm_path = utils.interpreter
 
 local function load_interpreter(cg)
-    local module_uid = wasm.load(wasm_path, { interpreter = true })
+    local module_uid = wasm.load(wasm_path, {interpreter = true})
     table.insert(cg.modules, module_uid)
     return module_uid
 end
@@ -65,8 +55,7 @@ def next():
 
     t.assert_equals(wasm.drop(m2), true)
     t.assert_equals(
-        wasm.stats().current.interpreters,
-        before.current.interpreters
+        wasm.stats().current.interpreters, before.current.interpreters
     )
 
     -- Remove dropped modules from automatic cleanup.
@@ -74,8 +63,7 @@ def next():
 
     local m3 = load_interpreter(cg)
     t.assert_equals(
-        wasm.stats().current.interpreters,
-        before.current.interpreters + 1
+        wasm.stats().current.interpreters, before.current.interpreters + 1
     )
     t.assert_equals(wasm.interpreter_exec(m3, script), true)
     t.assert_equals(wasm.interpreter_call(m3, 'next'), 1)
@@ -84,7 +72,10 @@ end
 g.test_python_error_preserves_state = function(cg)
     local m = load_interpreter(cg)
 
-    t.assert_equals(wasm.interpreter_exec(m, [[
+    t.assert_equals(
+        wasm.interpreter_exec(
+            m,
+            [[
 counter = 0
 def next_value():
     global counter
@@ -93,7 +84,10 @@ def next_value():
 
 def fail():
     raise RuntimeError('expected failure')
-]]), true)
+]]
+        ),
+        true
+    )
     t.assert_equals(wasm.interpreter_call(m, 'next_value'), 1)
 
     local ok, err = pcall(wasm.interpreter_call, m, 'fail')
@@ -106,8 +100,12 @@ end
 g.test_exec_error_preserves_state = function(cg)
     local m = load_interpreter(cg)
     t.assert(wasm.interpreter_exec(m, 'def answer(): return 42'))
-    t.assert_error_msg_contains('expected failure', wasm.interpreter_exec, m,
-        'raise RuntimeError("expected failure")')
+    t.assert_error_msg_contains(
+        'expected failure',
+        wasm.interpreter_exec,
+        m,
+        'raise RuntimeError("expected failure")'
+    )
     t.assert_equals(wasm.interpreter_call(m, 'answer'), 42)
 end
 
@@ -117,9 +115,13 @@ g.test_missing_interpreter_exports_preserve_state = function(cg)
     table.insert(cg.modules, m)
     local next_value = wasm.bind(m)['t-func']
     t.assert_equals(next_value(), 1)
-    t.assert_error_msg_contains('function `exec` not found', wasm.interpreter_exec, m, '')
+    t.assert_error_msg_contains(
+        'function `exec` not found', wasm.interpreter_exec, m, ''
+    )
     t.assert_equals(next_value(), 2)
-    t.assert_error_msg_contains('function `call` not found', wasm.interpreter_call, m, 'missing')
+    t.assert_error_msg_contains(
+        'function `call` not found', wasm.interpreter_call, m, 'missing'
+    )
     t.assert_equals(next_value(), 3)
 end
 
@@ -146,25 +148,35 @@ g.test_dynamic_exec_recovers_after_error_and_trap = function(cg)
     t.assert_not(ok)
     t.assert_str_contains(tostring(err), 'invalid syntax')
 
-    ok = pcall(wasm.interpreter_exec, m, [[
+    ok = pcall(
+        wasm.interpreter_exec,
+        m,
+        [[
 while True:
     pass
-]])
+]]
+    )
     t.assert_not(ok)
 
-    t.assert_equals(wasm.interpreter_exec(m, [[
+    t.assert_equals(
+        wasm.interpreter_exec(
+            m,
+            [[
 def answer_after_recovery():
     return 42
-]]), true)
-    t.assert_equals(
-        wasm.interpreter_call(m, 'answer_after_recovery'),
-        42
+]]
+        ),
+        true
     )
+    t.assert_equals(wasm.interpreter_call(m, 'answer_after_recovery'), 42)
 end
 
 g.test_large_payload_round_trip = function(cg)
     local m = load_interpreter(cg)
-    t.assert_equals(wasm.interpreter_exec(m, [[
+    t.assert_equals(
+        wasm.interpreter_exec(
+            m,
+            [[
 def echo(value):
     return value
 
@@ -182,7 +194,10 @@ def binary_large():
 
 def nested_binary():
     return [bytes([0, 255]) * 40000]
-]]), true)
+]]
+        ),
+        true
+    )
 
     local payload = string.rep('x', 1024 * 1024)
     t.assert_equals(wasm.interpreter_call(m, 'echo', payload), payload)
@@ -233,7 +248,9 @@ g.test_rejects_different_config_for_shared_path = function(cg)
         memory_limit = 256 * 1024 * 1024,
     })
     t.assert_equals(ok, false)
-    t.assert_str_contains(tostring(err), 'already loaded with a different config')
+    t.assert_str_contains(
+        tostring(err), 'already loaded with a different config'
+    )
 end
 
 g.test_memory_limit_applies_during_interpreter_startup = function()
@@ -252,26 +269,40 @@ g.test_fuel_interrupts_call_and_interpreter_recovers = function(cg)
     })
     table.insert(cg.modules, m)
 
-    t.assert_equals(wasm.interpreter_exec(m, [[
+    t.assert_equals(
+        wasm.interpreter_exec(
+            m,
+            [[
 def spin():
     while True:
         pass
-]]), true)
+]]
+        ),
+        true
+    )
 
     local ok = pcall(wasm.interpreter_call, m, 'spin')
     t.assert_equals(ok, false)
 
-    t.assert_equals(wasm.interpreter_exec(m, [[
+    t.assert_equals(
+        wasm.interpreter_exec(
+            m,
+            [[
 def answer():
     return 42
-]]), true)
+]]
+        ),
+        true
+    )
     t.assert_equals(wasm.interpreter_call(m, 'answer'), 42)
 end
 
 g.test_cancelled_waiters_do_not_modify_shared_state = function(cg)
     local fiber = require('fiber')
     local m, alias = load_interpreter(cg), load_interpreter(cg)
-    wasm.interpreter_exec(m, [[
+    wasm.interpreter_exec(
+        m,
+        [[
 import time
 x = 0
 def block():
@@ -281,14 +312,21 @@ def mutate():
     x += 1
 def read():
     return x
-]])
+]]
+    )
     local function check_waiters()
         for _, op in ipairs({
-            function() return wasm.interpreter_exec(alias, 'x = 21') end,
-            function() return wasm.interpreter_call(alias, 'mutate') end,
+            function()
+                return wasm.interpreter_exec(alias, 'x = 21')
+            end,
+            function()
+                return wasm.interpreter_call(alias, 'mutate')
+            end,
         }) do
             local result = fiber.channel(1)
-            local waiter = fiber.create(function() result:put({pcall(op)}) end)
+            local waiter = fiber.create(function()
+                result:put({pcall(op)})
+            end)
             waiter:cancel()
             local ok, err = unpack(assert(result:get(5)))
             t.assert_not(ok)
@@ -314,13 +352,19 @@ g.test_concurrent_fibers_are_serialized = function(cg)
     local m = load_interpreter(cg)
     local result = fiber.channel(20)
 
-    t.assert_equals(wasm.interpreter_exec(m, [[
+    t.assert_equals(
+        wasm.interpreter_exec(
+            m,
+            [[
 counter = 0
 def next_value():
     global counter
     counter += 1
     return counter
-]]), true)
+]]
+        ),
+        true
+    )
 
     for _ = 1, 2 do
         fiber.new(function()
@@ -374,7 +418,8 @@ def make_naive_dt():
 def make_large_dt():
     return {
         "padding": "x" * 65536,
-        "value": datetime.datetime(2024, 5, 6, 7, 8, 9, tzinfo=datetime.timezone.utc),
+        "value": datetime.datetime(2024, 5, 6, 7, 8, 9,
+                                   tzinfo=datetime.timezone.utc),
     }
 
 def caller_session_id():
@@ -392,7 +437,10 @@ def caller_session_id():
     t.assert_gt(now_ns, 0)
 
     local digest = wasm.interpreter_call(m, 'py_sha256')
-    t.assert_equals(digest, 'ba81ef2c684b5764f9331cee7e51d4e3193925ad0b28decf6af15f234b794287')
+    t.assert_equals(
+        digest,
+        'ba81ef2c684b5764f9331cee7e51d4e3193925ad0b28decf6af15f234b794287'
+    )
 
     t.assert_equals(wasm.interpreter_call(m, 'add', 10, 32), 42)
 
@@ -417,5 +465,7 @@ def caller_session_id():
     t.assert_equals(large_dt.value.month, 5)
     t.assert_equals(large_dt.value.day, 6)
 
-    t.assert_equals(wasm.interpreter_call(m, 'caller_session_id'), box.session.id())
+    t.assert_equals(
+        wasm.interpreter_call(m, 'caller_session_id'), box.session.id()
+    )
 end

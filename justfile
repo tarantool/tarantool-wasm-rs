@@ -163,7 +163,7 @@ fixtures *targets:
     python3 test/fixtures/build.py "$@"
 
 test *args: (fixtures (if env("TWR_TEST_ABI", "0") == "1" { "all" } else { "core" }))
-    PATH="$PWD/.rocks/bin:$PATH" luatest -v -l luatest.log "$@"
+    PATH="$PWD/.rocks/bin:$PATH" luatest -v "$@"
 
 # Test prebuilt SDKs (rust, csharp, go, js, python). Defaults to all SDKs and compatibility.
 test-sdk *languages:

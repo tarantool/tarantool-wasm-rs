@@ -166,7 +166,7 @@ python guests/python/tests/conformance/generate.py > /tmp/ssl-native.json
 python guests/python/tests/conformance/native.py > /tmp/ssl-native-full.json
 PYTHON=python TWR_SSL_CONFORMANCE_REPORT=/tmp/ssl-guest.json bash guests/python/test.sh
 python test/fixtures/build.py counter
-.rocks/bin/luatest -v -l luatest.log test/lualib/interpreter_api_test.lua
+.rocks/bin/luatest -v test/lualib/interpreter_api_test.lua
 ```
 
 The component build consumes the existing wheel and produces five stripped,

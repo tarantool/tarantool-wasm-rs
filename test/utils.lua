@@ -1,77 +1,82 @@
 local fio = require('fio')
 local msgpack = require('msgpack')
+local popen = require('popen')
 
 local utils = {}
+local test_dir = fio.abspath('test')
+local dist = fio.abspath('target/test-fixtures/dist')
+utils.interpreter = fio.abspath('guests/python/interpreter/adder.wasm')
 
-utils.get_test_dir = function()
-    local info = debug.getinfo(1, 'S')
-    local file_path = info.source:sub(2)
-    local base_dir = file_path:match("(.*/)")
-    return base_dir
+function utils.child_env()
+    local env = os.environ()
+    env.LUA_PATH = package.path
+    env.LUA_CPATH = package.cpath
+    return env
 end
 
--- Resolve once, before tests change the working directory.
-local fixture_dir = fio.abspath(fio.pathjoin(utils.get_test_dir(), '..', 'target', 'test-fixtures', 'dist'))
-
-utils.fixture = function(name)
-    return fio.pathjoin(fixture_dir, name .. '.wasm')
+-- A blocked TX thread cannot run a timeout fiber in the same process.
+function utils.run_child(script, timeout, ...)
+    local t = require('luatest')
+    local path = fio.pathjoin(test_dir, script)
+    local child = assert(popen.new({arg[-1], path, ...}, {
+        env = utils.child_env(),
+        stderr = popen.opts.PIPE,
+    }))
+    local status, err = child:wait({timeout = timeout})
+    local stderr = child:read({stderr = true, timeout = 0}) or ''
+    child:close()
+    t.assert(status, ('%s: %s\n%s'):format(script, tostring(err), stderr))
+    t.assert_equals(status.state, 'exited', stderr)
+    t.assert_equals(status.exit_code, 0, stderr)
 end
 
-utils.fixture_languages = function()
+function utils.fixture(name)
+    return fio.pathjoin(dist, name .. '.wasm')
+end
+
+function utils.fixture_languages()
     if os.getenv('TWR_TEST_ABI') == '1' then
         return {'c', 'go', 'js', 'python'}
     end
     return {'c'}
 end
 
-utils.cleanup_logs = function(path)
-    for _, file in ipairs(fio.listdir(path)) do
-        if file:match("%.snap$") or file:match("%.xlog$") or file:match("%.vylog$") then
-            fio.unlink(fio.pathjoin(path, file))
-        end
+-- luatest puts temporary directories under its own VARDIR. Keep all
+-- snapshots and WALs there, even when several groups share a process.
+function utils.configure_box()
+    if type(box.cfg) == 'function' then
+        local dir = fio.tempdir()
+        box.cfg{memtx_dir = dir, wal_dir = dir, vinyl_dir = dir}
     end
 end
 
-utils.enc = function(val)
+function utils.create_space()
+    utils.configure_box()
+    local space = box.schema.space.create('tester')
+    space:format({
+        {name = 'id', type = 'unsigned'},
+        {name = 'value', type = 'string'},
+    })
+    space:create_index('primary')
+    space:insert({1, 'a'})
+    space:insert({2, 'b'})
+    space:insert({3, 'c'})
+end
+
+function utils.enc(val)
     local raw = msgpack.encode(val)
-    return { string.byte(raw, 1, #raw) }
+    return {raw:byte(1, #raw)}
 end
 
-utils.dec = function(msgpack_bytes)
-    local str = string.char(unpack(msgpack_bytes))
-    return msgpack.decode(str)
+function utils.dec(bytes)
+    return msgpack.decode(string.char(unpack(bytes)))
 end
 
-utils.dec_ptr = function(ptr)
-    local ffi = require('ffi')
-    local msgpack = require('msgpack')
-
-    local function safe_decode(p)
-        local max = 64
-        for i = 1, max do
-            local ok, val = pcall(msgpack.decode, ffi.string(p, i))
-            if ok then return val end
-        end
-        return nil, "Failed to decode"
-    end
-
-    return safe_decode(ffi.cast("const char*", ptr))
-end
-
-utils.read_new_log = function(path)
-    path = path or "luatest.log"
-    local fh = assert(io.open(path, "r"))
-    fh:seek("end")
-    local offset = fh:seek()
-    fh:close()
-
-    return function()
-        local fh = assert(io.open(path, "r"))
-        fh:seek("set", offset)
-        local content = fh:read("*a")
-        fh:close()
-        return content
-    end
+function utils.read_file(path)
+    local file = assert(io.open(path, 'rb'))
+    local data = file:read('*a')
+    file:close()
+    return data
 end
 
 return utils

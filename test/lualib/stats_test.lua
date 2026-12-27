@@ -1,26 +1,15 @@
 local t = require('luatest')
 local wasm = require('wasm')
 local fio = require('fio')
+local utils = require('test.utils')
 
-package.path = './test/?.lua;' .. package.path
-local utils = require('utils')
-
-local g = t.group('runtime_stats')
+local g = t.group()
 local source = utils.fixture('values-c')
-
-local function copy_file(source_path, target_path)
-    local input = assert(io.open(source_path, 'rb'))
-    local contents = input:read('*a')
-    input:close()
-    local output = assert(io.open(target_path, 'wb'))
-    output:write(contents)
-    output:close()
-end
 
 g.before_each(function(cg)
     cg.tmpdir = fio.tempdir()
     cg.path = fio.pathjoin(cg.tmpdir, 'stats-adder.wasm')
-    copy_file(source, cg.path)
+    t.assert(fio.copyfile(source, cg.path))
     cg.modules = {}
     cg.sessions = {}
 end)
@@ -62,15 +51,9 @@ g.test_snapshot_shape_and_execution_counters = function(cg)
     table.insert(cg.modules, first)
     table.insert(cg.modules, second)
 
-    t.assert_equals(
-        wasm.call(first, 't-s16', 7),
-        7
-    )
+    t.assert_equals(wasm.call(first, 't-s16', 7), 7)
     local warmed = wasm.stats()
-    t.assert_equals(
-        wasm.call(first, 't-s16', 8),
-        8
-    )
+    t.assert_equals(wasm.call(first, 't-s16', 8), 8)
 
     local after = wasm.stats()
     t.assert_ge(after.compilation.count, before.compilation.count + 1)
@@ -79,13 +62,14 @@ g.test_snapshot_shape_and_execution_counters = function(cg)
     t.assert_ge(after.store_setup.count, before.store_setup.count + 2)
     t.assert_ge(after.instantiation.count, before.instantiation.count + 2)
     t.assert_ge(
-        after.argument_lowering.count,
-        before.argument_lowering.count + 2
+        after.argument_lowering.count, before.argument_lowering.count + 2
     )
     t.assert_ge(after.guest_execution.count, before.guest_execution.count + 2)
     t.assert_ge(after.result_lifting.count, before.result_lifting.count + 2)
     t.assert_ge(after.worker_wait.count, before.worker_wait.count + 2)
-    t.assert_ge(after.cache.components.misses, before.cache.components.misses + 1)
+    t.assert_ge(
+        after.cache.components.misses, before.cache.components.misses + 1
+    )
     t.assert_ge(after.cache.components.hits, before.cache.components.hits + 1)
     t.assert_ge(after.cache.exports.misses, before.cache.exports.misses + 1)
     t.assert_ge(after.cache.exports.hits, before.cache.exports.hits + 1)
@@ -107,16 +91,29 @@ g.test_call_stages_and_error_kinds = function(cg)
         local call, target, kind = unpack(case)
         local before = wasm.stats()
         t.assert_error_msg_contains('not found', call, target, 'missing')
-        t.assert_error_msg_contains('argument count mismatch', call, target, 't-u8')
+        t.assert_error_msg_contains(
+            'argument count mismatch', call, target, 't-u8'
+        )
         t.assert_error_msg_contains('expected u8', call, target, 't-u8', 'bad')
         t.assert_equals(call(target, 't-u8', 42), 42)
         local after = wasm.stats()
-        t.assert_equals(after.conversion_errors.by_kind[kind],
-            (before.conversion_errors.by_kind[kind] or 0) + 1)
-        t.assert_equals(after.argument_lowering.count, before.argument_lowering.count + 2)
-        t.assert_equals(after.guest_execution.count, before.guest_execution.count + 1)
+        t.assert_equals(
+            after.conversion_errors.by_kind[kind],
+            (before.conversion_errors.by_kind[kind] or 0) + 1
+        )
+        t.assert_equals(
+            after.argument_lowering.count,
+            before.argument_lowering.count + 2
+        )
+        t.assert_equals(
+            after.guest_execution.count,
+            before.guest_execution.count + 1
+        )
         t.assert_equals(after.fuel.executions, before.fuel.executions + 1)
-        t.assert_equals(after.result_lifting.count, before.result_lifting.count + 1)
+        t.assert_equals(
+            after.result_lifting.count,
+            before.result_lifting.count + 1
+        )
         t.assert_equals(after.traps.total, before.traps.total)
     end
 end
@@ -131,22 +128,13 @@ g.test_sessions_and_conversion_errors = function(cg)
     local opened = wasm.stats()
     t.assert_equals(opened.current.sessions, before.current.sessions + 1)
 
-    local ok = pcall(
-        wasm.session_call,
-        session,
-        't-s16',
-        'not-an-integer'
-    )
+    local ok = pcall(wasm.session_call, session, 't-s16', 'not-an-integer')
     t.assert_not(ok)
     local failed = wasm.stats()
     t.assert_ge(
-        failed.conversion_errors.total,
-        opened.conversion_errors.total + 1
+        failed.conversion_errors.total, opened.conversion_errors.total + 1
     )
-    t.assert_ge(
-        failed.conversion_errors.by_kind.resource_arguments,
-        1
-    )
+    t.assert_ge(failed.conversion_errors.by_kind.resource_arguments, 1)
 
     t.assert(wasm.close_session(session))
     cg.sessions = {}

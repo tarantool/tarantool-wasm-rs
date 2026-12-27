@@ -1,11 +1,9 @@
 local t = require('luatest')
 local wasm = require('wasm')
 local fiber = require('fiber')
+local utils = require('test.utils')
 
-package.path = './test/?.lua;' .. package.path
-local utils = require('utils')
-
-local g = t.group('pipe')
+local g = t.group()
 local wasm_path = utils.fixture('command-c')
 
 g.before_each(function(cg)
@@ -34,8 +32,13 @@ g.test_write_after_guest_exit_reports_closed_reader = function(cg)
     }, {capacity = 1})
     t.assert(cg.process:join({timeout_ms = 5000}))
     t.assert_not(cg.process:is_alive())
-    t.assert_error_msg_contains('pipe reader is closed', cg.process.write,
-        cg.process, 'x', {timeout_ms = 1000})
+    t.assert_error_msg_contains(
+        'pipe reader is closed',
+        cg.process.write,
+        cg.process,
+        'x',
+        {timeout_ms = 1000}
+    )
 end
 
 g.test_join_preserves_binary_output_and_eof = function(cg)
@@ -120,8 +123,18 @@ g.test_cancelled_read_any_releases_both_streams = function(cg)
     cg.process = process
     local reader = fiber.create(process.read_any, process)
     reader:set_joinable(true)
-    t.assert_error_msg_contains('invalid pipe stream', process.read, process, {stream = false})
-    t.assert_error_msg_contains('timed out', process.read, process, {timeout_ms = 10})
+    t.assert_error_msg_contains(
+        'invalid pipe stream',
+        process.read,
+        process,
+        {stream = false}
+    )
+    t.assert_error_msg_contains(
+        'timed out',
+        process.read,
+        process,
+        {timeout_ms = 10}
+    )
     reader:cancel()
     t.assert_not(reader:join(1))
 
@@ -143,7 +156,8 @@ g.test_atomic_write_timeout = function(cg)
     })
     cg.process = wasm.pipe.spawn(cg.module, nil, {capacity = 4})
     t.assert(cg.process:write('abcd', {timeout_ms = 1000}))
-    local ok, err = pcall(cg.process.write, cg.process, 'ef', {timeout_ms = 20})
+    local ok, err =
+        pcall(cg.process.write, cg.process, 'ef', {timeout_ms = 20})
     t.assert_not(ok)
     t.assert_str_contains(tostring(err), 'timed out')
     t.assert(cg.process:close_stdin())
@@ -156,13 +170,22 @@ g.test_read_any_skips_busy_stderr = function(cg)
     cg.process = process
     local done = fiber.channel(1)
     fiber.create(function()
-        done:put({pcall(process.read, process, {stream = 'stderr', timeout_ms = 5000})})
+        done:put({
+            pcall(
+                process.read,
+                process,
+                {stream = 'stderr', timeout_ms = 5000}
+            ),
+        })
     end)
     -- EOF on stderr depends on draining the full stdout queue.
     assert(process:write('abcd', {timeout_ms = 1000}))
     assert(process:write('efgh', {timeout_ms = 1000}))
     assert(process:close_stdin())
-    t.assert_equals({process:read_any({timeout_ms = 1000})}, {'stdout', 'abcd', false})
+    t.assert_equals(
+        {process:read_any({timeout_ms = 1000})},
+        {'stdout', 'abcd', false}
+    )
     t.assert_equals(process:read({timeout_ms = 1000}), 'efgh')
     t.assert_equals(done:get(1), {true, '', true})
     t.assert(process:join({timeout_ms = 1000}))
@@ -171,7 +194,9 @@ end
 g.test_cancel_pipe_spawn_before_publication = function(cg)
     local before = wasm.stats().current.runs
     local done = fiber.channel(1)
-    local worker = fiber.create(function() done:put({pcall(wasm.pipe.spawn, cg.module)}) end)
+    local worker = fiber.create(function()
+        done:put({pcall(wasm.pipe.spawn, cg.module)})
+    end)
     t.assert(done:is_empty(), 'pipe.spawn did not yield during startup')
     worker:cancel()
     local ok, err = unpack(assert(done:get(2)))
@@ -194,7 +219,8 @@ g.test_read_any_drains_both_outputs = function(cg)
     t.assert(cg.process:close_stdin())
     local values = {stdout = '', stderr = ''}
     while true do
-        local stream, data, eof = cg.process:read_any({max_bytes = 16, timeout_ms = 1000})
+        local stream, data, eof =
+            cg.process:read_any({max_bytes = 16, timeout_ms = 1000})
         if stream == nil then
             t.assert(eof)
             break
@@ -205,7 +231,8 @@ g.test_read_any_drains_both_outputs = function(cg)
 end
 
 g.test_static_stdio_override_is_rejected = function(cg)
-    local ok, err = pcall(wasm.pipe.spawn, cg.module, {inherit_stdout = false})
+    local ok, err =
+        pcall(wasm.pipe.spawn, cg.module, {inherit_stdout = false})
     t.assert_not(ok)
     t.assert_str_contains(tostring(err), 'must not set `inherit_stdout`')
 end
@@ -228,7 +255,8 @@ g.test_join_timeout_then_cancel_is_cached = function(cg)
     ok, err = pcall(cg.process.join, cg.process, {timeout_ms = 5000})
     t.assert_not(ok)
     t.assert_str_contains(tostring(err), 'canceled')
-    local again_ok, again_err = pcall(cg.process.join, cg.process, {timeout_ms = 100})
+    local again_ok, again_err =
+        pcall(cg.process.join, cg.process, {timeout_ms = 100})
     t.assert_not(again_ok)
     t.assert_str_contains(tostring(again_err), 'canceled')
 end
@@ -256,7 +284,9 @@ g.test_is_alive_tracks_worker_before_join = function(cg)
     t.assert(cg.process:close_stdin())
     while true do
         local stream = cg.process:read_any({max_bytes = 64, timeout_ms = 1000})
-        if stream == nil then break end
+        if stream == nil then
+            break
+        end
     end
     local deadline = fiber.time() + 2
     while cg.process:is_alive() and fiber.time() < deadline do

@@ -1,16 +1,29 @@
 local t = require('luatest')
 local wasm = require('wasm')
-
-package.path = './test/?.lua;' .. package.path
-local utils = require('utils')
-local g = t.group('module_api')
+local utils = require('test.utils')
+local g = t.group()
 
 g.test_public_functions = function()
     for _, name in ipairs({
-        'load', 'precompile', 'drop', 'stats', 'run', 'join', 'cancel',
-        'call', 'batch', 'exports', 'bind', 'interpreter_exec', 'interpreter_call',
-        'open_session', 'session_call', 'session_batch', 'close_session',
-        'register_callback', 'unregister_callback',
+        'load',
+        'precompile',
+        'drop',
+        'stats',
+        'run',
+        'join',
+        'cancel',
+        'call',
+        'batch',
+        'exports',
+        'bind',
+        'interpreter_exec',
+        'interpreter_call',
+        'open_session',
+        'session_call',
+        'session_batch',
+        'close_session',
+        'register_callback',
+        'unregister_callback',
     }) do
         t.assert_type(wasm[name], 'function', name)
     end
@@ -69,10 +82,24 @@ g.test_batch_selectors_and_errors = function(cg)
     local expected = {'abc', false, true}
     t.assert_equals(wasm.batch(cg.module, calls), expected)
     t.assert_equals(wasm.session_batch(session, calls), expected)
-    t.assert_error_msg_contains('each call must be table', wasm.batch, cg.module, {42})
-    t.assert_error_msg_contains('function name string', wasm.batch, cg.module, {{false}})
-    t.assert_error_msg_contains('call function name must be a string',
-        wasm.session_batch, session, {{false}})
+    t.assert_error_msg_contains(
+        'each call must be table',
+        wasm.batch,
+        cg.module,
+        {42}
+    )
+    t.assert_error_msg_contains(
+        'function name string',
+        wasm.batch,
+        cg.module,
+        {{false}}
+    )
+    t.assert_error_msg_contains(
+        'call function name must be a string',
+        wasm.session_batch,
+        session,
+        {{false}}
+    )
     t.assert(wasm.close_session(session))
 end
 
@@ -85,7 +112,10 @@ g.test_bound_and_explicit_sessions_keep_independent_state = function(cg)
     t.assert_equals(bound.interpreter_call, nil)
     t.assert_equals(bound['t-func'](), 1)
     t.assert_equals(wasm.session_call(session, 't-func'), 1)
-    t.assert_equals(wasm.session_batch(session, {{'t-func'}, {'t-func'}}), {2, 3})
+    t.assert_equals(
+        wasm.session_batch(session, {{'t-func'}, {'t-func'}}),
+        {2, 3}
+    )
     t.assert_equals(wasm.call(cg.module, 't-func'), 1)
     t.assert(wasm.close_session(session))
     t.assert_equals(bound['t-func'](), 2)

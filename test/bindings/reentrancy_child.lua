@@ -1,4 +1,4 @@
-local utils = require('utils')
+local utils = require('test.utils')
 local wasm = require('wasm')
 
 local workdir, mode = arg[1], arg[2]
@@ -32,19 +32,29 @@ end)
 local reentry_error = 'reentrant WASM call rejected'
 local result = insert(1, 'outer')
 assert(result[1], result[2] and result[2].message)
-assert(caught == false and tostring(reentry_msg):find(reentry_error, 1, true),
-    'expected a reentry error inside on_replace, got ' .. tostring(reentry_msg))
-assert(space:get(1)[2] == 'outer', 'catching the reentry error should allow the outer write')
+assert(
+    caught == false and tostring(reentry_msg):find(reentry_error, 1, true),
+    'expected a reentry error inside on_replace, got ' .. tostring(reentry_msg)
+)
+assert(
+    space:get(1)[2] == 'outer',
+    'catching the reentry error should allow the outer write'
+)
 assert(space:get(2) == nil, 'rejected nested write persisted')
 
 result = insert(3, 'aborted outer')
-assert(result[1] == false and result[2].message:find(reentry_error, 1, true),
-    'expected on_replace to propagate the reentry error')
+assert(
+    result[1] == false and result[2].message:find(reentry_error, 1, true),
+    'expected on_replace to propagate the reentry error'
+)
 assert(space:get(3) == nil, 'outer write persisted after an uncaught error')
 assert(space:get(4) == nil, 'rejected nested write persisted')
 
 result = insert(5, 'after reentry')
 assert(result[1], result[2] and result[2].message)
-assert(space:get(5)[2] == 'after reentry', 'the instance did not recover after rejection')
+assert(
+    space:get(5)[2] == 'after reentry',
+    'the instance did not recover after rejection'
+)
 assert(wasm.drop(module))
 os.exit()

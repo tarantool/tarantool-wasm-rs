@@ -34,10 +34,10 @@ jobs:
           name: test-fixtures
           path: target/test-fixtures/dist
       - name: Run all tests
-        run: timeout --kill-after=10s 1800s luatest -v -l luatest.log
+        run: VARDIR="$PWD/target/luatest" timeout --kill-after=10s 1800s luatest -v
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: distro-${{ strategy.job-index }}-log
-          path: luatest.log
+          path: target/luatest/**/*.log
           if-no-files-found: warn

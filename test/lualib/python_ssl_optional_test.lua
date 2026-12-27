@@ -1,9 +1,10 @@
+local utils = require('test.utils')
 local ffi = require('ffi')
 local fio = require('fio')
 local popen = require('popen')
 local t = require('luatest')
 
-local g = t.group('python_ssl_optional', {
+local g = t.group(nil, {
     {library = 'missing'},
     {library = 'incompatible'},
 })
@@ -15,22 +16,45 @@ g.after_each(function(cg)
 end)
 
 g.test_native_module_has_no_openssl_dependency = function(cg)
-    local module_path = fio.abspath(fio.pathjoin(
-        os.getenv('TWASM_MODULE_DIR') or '.rocks/lib/tarantool',
-        ffi.os == 'OSX' and 'wasm.dylib' or 'wasm.so'
-    ))
+    local module_path = fio.abspath(
+        fio.pathjoin(
+            os.getenv('TWASM_MODULE_DIR') or '.rocks/lib/tarantool',
+            ffi.os == 'OSX' and 'wasm.dylib' or 'wasm.so'
+        )
+    )
     local dependencies = ffi.os == 'OSX'
-        and {'/usr/bin/otool', '-L', module_path}
+            and {'/usr/bin/otool', '-L', module_path}
         or {'/usr/bin/readelf', '-d', module_path}
-    local undefined = ffi.os == 'OSX'
-        and {'/usr/bin/nm', '-u', module_path}
+    local undefined = ffi.os == 'OSX' and {'/usr/bin/nm', '-u', module_path}
         or {'/usr/bin/nm', '-D', '-u', module_path}
     local commands = {dependencies, undefined}
     local prefixes = {
-        'ACCESS_DESCRIPTION_', 'ASN1_', 'BIO_', 'BN_', 'COMP_', 'CRYPTO_',
-        'DH_', 'DIST_POINT_', 'EC_', 'ERR_', 'EVP_', 'GENERAL_', 'OBJ_',
-        'OCSP_', 'OPENSSL_', 'OpenSSL_', 'PEM_', 'PKCS', 'RAND_', 'RSA_',
-        'SSL_', 'TLS_', 'X509_', 'X509V3_', 'd2i_', 'i2d_',
+        'ACCESS_DESCRIPTION_',
+        'ASN1_',
+        'BIO_',
+        'BN_',
+        'COMP_',
+        'CRYPTO_',
+        'DH_',
+        'DIST_POINT_',
+        'EC_',
+        'ERR_',
+        'EVP_',
+        'GENERAL_',
+        'OBJ_',
+        'OCSP_',
+        'OPENSSL_',
+        'OpenSSL_',
+        'PEM_',
+        'PKCS',
+        'RAND_',
+        'RSA_',
+        'SSL_',
+        'TLS_',
+        'X509_',
+        'X509V3_',
+        'd2i_',
+        'i2d_',
     }
 
     for _, command in ipairs(commands) do
@@ -58,14 +82,13 @@ g.test_native_module_has_no_openssl_dependency = function(cg)
 end
 
 g.test_python_survives_unavailable_ssl = function(cg)
-    local env = os.environ()
-    env.LUA_PATH = package.path
-    env.LUA_CPATH = package.cpath
-    env.WASM_PYTHON = fio.abspath('guests/python/interpreter/adder.wasm')
+    local env = utils.child_env()
+    env.WASM_PYTHON = utils.interpreter
     env.TWR_OPENSSL_LIBRARY = '/nonexistent/twr-openssl/libssl.so.3'
     if cg.params.library == 'incompatible' then
         env.TWR_OPENSSL_LIBRARY = ffi.os == 'OSX'
-            and '/usr/lib/libSystem.B.dylib' or 'libc.so.6'
+                and '/usr/lib/libSystem.B.dylib'
+            or 'libc.so.6'
     end
 
     -- A fresh process also excludes a previously initialized SSL backend.

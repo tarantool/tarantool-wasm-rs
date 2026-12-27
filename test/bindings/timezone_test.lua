@@ -1,9 +1,7 @@
 local t = require('luatest')
 local wasm = require('wasm')
-
-package.path = './test/?.lua;' .. package.path
-local utils = require('utils')
-local g = t.group('bindings_timezone_test')
+local utils = require('test.utils')
+local g = t.group()
 
 g.test_timezone_is_utc = function()
     local path = utils.fixture('timezone')

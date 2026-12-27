@@ -1,11 +1,9 @@
 local fio = require('fio')
 local popen = require('popen')
 local t = require('luatest')
+local utils = require('test.utils')
 
-package.path = './test/?.lua;' .. package.path
-local utils = require('utils')
-
-local g = t.group('cache', {
+local g = t.group(nil, {
     {home = 'missing'},
     {home = 'file'},
     {home = 'writable'},
@@ -36,11 +34,9 @@ g.test_load_with_unavailable_or_writable_cache = function(cg)
         t.assert(fio.mkdir(home))
     end
 
-    local env = os.environ()
+    local env = utils.child_env()
     env.HOME = home
     env.XDG_CACHE_HOME = fio.pathjoin(home, '.cache')
-    env.LUA_PATH = package.path
-    env.LUA_CPATH = package.cpath
     env.WASM_COMPONENT = utils.fixture('values-c')
     env.WASM_ARTIFACT = fio.pathjoin(cg.workdir, 'adder.cwasm')
 

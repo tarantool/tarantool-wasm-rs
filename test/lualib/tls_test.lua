@@ -1,13 +1,11 @@
-local t = require("luatest")
-local wasm = require("wasm")
-local socket = require("socket")
+local t = require('luatest')
+local wasm = require('wasm')
+local socket = require('socket')
+local utils = require('test.utils')
 
-package.path = "./test/?.lua;" .. package.path
-local utils = require("utils")
+local g = t.group()
 
-local g = t.group("tls_test")
-
-local tls_component = utils.fixture("tls-python")
+local tls_component = utils.fixture('tls-python')
 
 g.before_all(function(cg)
     cg.tls_module = wasm.load(tls_component)
@@ -20,13 +18,13 @@ g.after_all(function(cg)
 end)
 
 local function run_plain_tcp_server(port)
-    return assert(socket.tcp_server("127.0.0.1", port, function(client)
+    return assert(socket.tcp_server('127.0.0.1', port, function(client)
         client:close()
     end))
 end
 
 g.test_tls_handshake_fails_on_plain_tcp = function(cg)
-    local ports = { 18443, 19443, 20443, 21443, 22443 }
+    local ports = {18443, 19443, 20443, 21443, 22443}
     local last_result = nil
     local got_tls_error = false
 
@@ -36,8 +34,8 @@ g.test_tls_handshake_fails_on_plain_tcp = function(cg)
         local ok, result = pcall(
             wasm.call,
             cg.tls_module,
-            "t-tls-handshake-plain-fails",
-            "127.0.0.1",
+            't-tls-handshake-plain-fails',
+            '127.0.0.1',
             port
         )
         last_result = result
@@ -46,8 +44,8 @@ g.test_tls_handshake_fails_on_plain_tcp = function(cg)
             error(result, 0)
         end
 
-        if type(result) == "string" then
-            if string.find(result, "tls-handshake-error:", 1, true) ~= nil then
+        if type(result) == 'string' then
+            if string.find(result, 'tls-handshake-error:', 1, true) ~= nil then
                 got_tls_error = true
                 break
             end
@@ -57,10 +55,9 @@ g.test_tls_handshake_fails_on_plain_tcp = function(cg)
     t.assert_equals(
         got_tls_error,
         true,
-        ("expected tls handshake error, got: %s"):format(tostring(last_result))
+        ('expected tls handshake error, got: %s'):format(tostring(last_result))
     )
 end
-
 
 local function resolve_ipv4(host)
     local ok, addrs = pcall(socket.getaddrinfo, host)
@@ -69,7 +66,7 @@ local function resolve_ipv4(host)
     end
 
     for _, addr in ipairs(addrs) do
-        if addr.family == "AF_INET" and addr.host ~= nil then
+        if addr.family == 'AF_INET' and addr.host ~= nil then
             return addr.host
         end
     end
@@ -77,12 +74,15 @@ local function resolve_ipv4(host)
     return nil
 end
 
-
 g.test_tls_handshake_success_on_public_tls = function(cg)
     local targets = {
-        { host = "example.com", port = 443, server_name = "example.com" },
-        { host = "www.cloudflare.com", port = 443, server_name = "www.cloudflare.com" },
-        { host = "www.google.com", port = 443, server_name = "www.google.com" },
+        {host = 'example.com', port = 443, server_name = 'example.com'},
+        {
+            host = 'www.cloudflare.com',
+            port = 443,
+            server_name = 'www.cloudflare.com',
+        },
+        {host = 'www.google.com', port = 443, server_name = 'www.google.com'},
     }
 
     local last_result = nil
@@ -93,14 +93,14 @@ g.test_tls_handshake_success_on_public_tls = function(cg)
         if ip ~= nil then
             local result = wasm.call(
                 cg.tls_module,
-                "t-tls-handshake",
+                't-tls-handshake',
                 ip,
                 target.port,
                 target.server_name
             )
             last_result = result
 
-            if result == "tls-handshake-success" then
+            if result == 'tls-handshake-success' then
                 success = true
                 break
             end
@@ -110,6 +110,8 @@ g.test_tls_handshake_success_on_public_tls = function(cg)
     t.assert_equals(
         success,
         true,
-        ("expected tls-handshake-success, got: %s"):format(tostring(last_result))
+        ('expected tls-handshake-success, got: %s'):format(
+            tostring(last_result)
+        )
     )
 end
