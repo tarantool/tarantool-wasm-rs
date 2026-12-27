@@ -6,7 +6,7 @@ package.path = "./test/?.lua;" .. package.path
 local utils = require("utils")
 
 local g = t.group("config_test")
-local wasm_path
+local wasm_path = utils.fixture('config-python')
 
 local function write_file(path, content)
     local f = assert(io.open(path, "w"))
@@ -37,8 +37,6 @@ local function assert_call_error(config, expected)
     t.assert_not(ok)
     t.assert_str_contains(tostring(err), expected)
 end
-
-wasm_path = fio.pathjoin(utils.get_test_dir(), "lualib", "wasm_component_test", "config_test", "adder.wasm")
 
 g.before_all(function(cg)
     cg.tmpdir = fio.tempdir()
@@ -100,7 +98,9 @@ g.test_preopen = function(cg)
 
     local out = read_file(cg.out_path)
     t.assert_str_contains(out, "./ro/f1.txt RO: ro content")
-    t.assert_str_contains(out, "RO FAIL-2")
+    t.assert_str_contains(out, "./ro/f1.txt write denied")
+    local original = read_file(fio.pathjoin(cg.ro_dir, "f1.txt"))
+    t.assert_equals(original, "ro content")
 
     local written = read_file(fio.pathjoin(cg.rw_dir, "f2.txt"))
     t.assert_str_contains(written, "./rw/f2.txt OK")
@@ -173,10 +173,7 @@ g.test_session_setup_error = function(cg)
 end
 
 g.test_run_setup_error = function(cg)
-    local run_path = fio.pathjoin(
-        utils.get_test_dir(), "lualib", "wasm_component_test",
-        "cancel_run_test", "adder.component.wasm"
-    )
+    local run_path = utils.fixture('command-c')
     local missing = fio.pathjoin(cg.tmpdir, "missing-run-stdin")
     local m = wasm.load(run_path)
     local ok, result = pcall(wasm.run, m, {stdin = missing})

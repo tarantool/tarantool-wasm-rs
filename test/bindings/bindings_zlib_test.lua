@@ -1,6 +1,5 @@
 local t = require('luatest')
 local wasm = require('wasm')
-local fio = require('fio')
 
 package.path = "./test/?.lua;" .. package.path
 local utils = require('utils')
@@ -9,10 +8,7 @@ local test_group = "bindings_zlib_test"
 
 local g = t.group(test_group)
 
-local path = fio.pathjoin(
-    utils.get_test_dir(), 'bindings', 'wasm_component_test',
-    test_group, 'python', 'adder.wasm'
-)
+local path = utils.fixture('zlib-c')
 local m = wasm.load(path)
 
 local function to_bytes(str)

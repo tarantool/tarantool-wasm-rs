@@ -112,8 +112,7 @@ g.test_exec_error_preserves_state = function(cg)
 end
 
 g.test_missing_interpreter_exports_preserve_state = function(cg)
-    local path = fio.pathjoin(utils.get_test_dir(), 'lualib', 'wasm_component_test',
-        'session_test', 'adder.wasm')
+    local path = utils.fixture('counter')
     local m = wasm.load(path, {interpreter = true})
     table.insert(cg.modules, m)
     local next_value = wasm.bind(m)['t-func']

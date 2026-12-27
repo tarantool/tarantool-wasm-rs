@@ -9,9 +9,7 @@ local test_group = "bindings_metrics_test"
 
 local g = t.group(test_group)
 
-local path =
-    fio.pathjoin(utils.get_test_dir(), "tarantool_bindings",
-                 "wasm_component_test",  test_group, "python", "adder.wasm")
+local path = utils.fixture('metrics-c')
 
 local function read_file(path)
     local f = assert(io.open(path, "r"))

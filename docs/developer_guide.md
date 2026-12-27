@@ -161,14 +161,19 @@ Bindings under `src/bindings/` provide the implementation of WIT interfaces for 
 
 ## Running tests
 
-Tests require a Tarantool binary, `tt`, and the shared library at
-`.rocks/lib/tarantool/wasm.so`. After building and copying the library as shown
-above, install the test framework and run the suite:
+Follow the [test setup instructions](../README.md#development-and-testing)
+to install `luatest` with `tt` and prepare the fixture toolchains.
+Run the tests with Tarantool and the freshly built module in `.rocks`.
 
 ```sh
-just install-luatest   # one time installation of the testing framework
-just test              # run the Lua test suite
+just test
+TWR_TEST_ABI=1 just test
 ```
+
+The first command runs the core suite. The second also checks value conversion
+and the Tarantool resource bridge with Go, JavaScript and Python guests.
+See [Lua test components](../test/fixtures/README.md) for selective builds,
+WIT updates and caching.
 
 ## Contribution guidelines
 

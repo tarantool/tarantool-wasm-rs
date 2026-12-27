@@ -18,8 +18,9 @@ class PlanTest(unittest.TestCase):
     def test_base(self):
         self.assertEqual(pr('README.md', 'docs/guide.md')['jobs'], [])
         self.assertEqual(pr('test/lualib/bind_test.lua'), {
-            'jobs': ['build', 'debug', 'lint'], 'checks': ['rust'], 'languages': [],
+            'jobs': ['build', 'debug', 'fixtures', 'lint'], 'checks': ['rust'], 'languages': [],
         })
+        self.assertEqual(pr('test/fixtures/build.py'), pr('test/lualib/bind_test.lua'))
         self.assertEqual(pr('src/runtime/tx.rs')['checks'], ['rust', 'udeps'])
         self.assertIn('macos', pr('src/runtime/signal_stack.rs')['jobs'])
 
@@ -48,8 +49,8 @@ class PlanTest(unittest.TestCase):
         self.assertTrue({'build', 'release', 'ssl'} <= set(result['jobs']))
 
     def test_extra_runs_are_independent(self):
-        self.assertEqual(pr(added='macos-ci', labels=['full-ci'])['jobs'], ['macos'])
-        self.assertEqual(pr(added='distrib-ci')['jobs'], ['distrib', 'release'])
+        self.assertEqual(pr(added='macos-ci', labels=['full-ci'])['jobs'], ['fixtures', 'macos'])
+        self.assertEqual(pr(added='distrib-ci')['jobs'], ['distrib', 'fixtures', 'release'])
         self.assertEqual(pr(added='other')['jobs'], [])
         self.assertEqual(pr(added='sdk-ci')['jobs'], ['integration', 'release', 'sdk', 'ssl'])
         self.assertEqual(pr(added='Full-CI'), pr(added='full-ci'))
@@ -61,19 +62,22 @@ class PlanTest(unittest.TestCase):
     def test_combined_labels_on_next_commit(self):
         result = pr('test/a.lua', labels=['SDK-CI', 'distrib-ci', 'macos-ci'])
         self.assertEqual(result['jobs'], [
-            'build', 'debug', 'distrib', 'integration', 'lint', 'macos', 'release', 'sdk', 'ssl',
+            'build', 'debug', 'distrib', 'fixtures', 'integration', 'lint',
+            'macos', 'release', 'sdk', 'ssl',
         ])
-        self.assertEqual(pr('README.md', labels=['macos-ci'])['jobs'], ['macos'])
+        self.assertEqual(pr('README.md', labels=['macos-ci'])['jobs'], ['fixtures', 'macos'])
 
     def test_full_and_tag(self):
         full = plan({}, 'refs/heads/master')
         self.assertEqual(full['jobs'], [
-            'build', 'debug', 'distrib', 'integration', 'lint', 'package', 'release', 'sdk', 'ssl',
+            'build', 'debug', 'distrib', 'fixtures', 'integration', 'lint',
+            'package', 'release', 'sdk', 'ssl',
         ])
         for paths in ((), ('unknown',), ('Cargo.lock',), ('.github/workflows/ci.yml',)):
             self.assertEqual(pr(*paths), full)
         self.assertEqual(plan({'inputs': {'suite': 'full'}}, 'refs/tags/v1'), full)
-        self.assertEqual(plan({'inputs': {'suite': 'macos'}}, 'refs/heads/master')['jobs'], ['macos'])
+        self.assertEqual(plan({'inputs': {'suite': 'macos'}}, 'refs/heads/master')['jobs'],
+                         ['fixtures', 'macos'])
         tag = plan({}, 'refs/tags/v1')
         self.assertEqual(set(tag['jobs']), set(full['jobs']) | {'macos'})
 

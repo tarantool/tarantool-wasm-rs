@@ -1,12 +1,11 @@
 local t = require('luatest')
 local wasm = require('wasm')
-local fio = require('fio')
 
 package.path = "./test/?.lua;" .. package.path
 local utils = require('utils')
 
 local g = t.group("component_limits")
-local path = fio.pathjoin(utils.get_test_dir(), "lualib", "wasm_component_test", "component_limits_test", "adder.wasm")
+local path = utils.fixture('limits')
 
 g.before_all(function(cg)
     cg.unlimited_module = wasm.load(path)

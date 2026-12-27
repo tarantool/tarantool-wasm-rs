@@ -1,0 +1,8 @@
+package example:metrics;
+
+world metrics {
+  import tarantool:tarantool/types@0.3.0;
+  import tarantool:tarantool/metrics@0.3.0;
+
+  export wasi:cli/run@0.2.12;
+}

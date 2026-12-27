@@ -582,9 +582,15 @@ Build and place the debug module in the test loader path:
 just
 ```
 
-Install `luatest` once and run the suite:
+Lua tests build [their components](test/fixtures/README.md) from source.
+Use Python 3.11 or newer, Docker with Linux amd64 support and `wasm-tools`.
+Install the tools once and activate the virtual environment before running tests.
 
 ```sh
+cargo install wasm-tools --version 1.261.0 --locked
+python3 -m venv target/fixtures-venv
+. target/fixtures-venv/bin/activate
+python3 -m pip install -r test/fixtures/requirements.txt
 just install-luatest
 just test
 ```

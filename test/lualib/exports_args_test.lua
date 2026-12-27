@@ -1,30 +1,14 @@
 local t = require('luatest')
 local wasm = require('wasm')
-local fio = require('fio')
 local ffi = require('ffi')
 
 package.path = "./test/?.lua;" .. package.path
 local utils = require('utils')
 
-local test_group = "export_test"
-
-local g = t.group(
-    test_group,
-    t.helpers.matrix({
-        lang = {"python", "go", "c", "js"}
-    })
-)
+local g = t.group('export_test', t.helpers.matrix({lang = utils.fixture_languages()}))
 
 g.before_all(function(cg)
-    local path =
-        fio.pathjoin(utils.get_test_dir(), "lualib",
-                     "wasm_component_test", test_group, cg.params.lang)
-    if cg.params.lang == "c" then
-        path = fio.pathjoin(path, "adder.component.wasm")
-    else
-        path = fio.pathjoin(path, "adder.wasm")
-    end
-    cg.m = wasm.load(path)
+    cg.m = wasm.load(utils.fixture('values-' .. cg.params.lang))
 end)
 
 -- boolean
@@ -142,48 +126,21 @@ end
 
 -- option<u8>
 g.test_option_none = function(cg)
-    -- Some guest languages (like C) may return 0 to represent None/nil,
-    -- so we explicitly accept both nil and 0 as valid results.
-    local res = wasm.call(cg.m, "t-option", nil)
-    t.assert(res == nil or res == 0, ("unexpected value: %s"):format(res))
+    t.assert_equals(wasm.call(cg.m, "t-option", nil), nil)
 end
 
 g.test_option_not_none = function(cg)
-    local res = wasm.call(cg.m, "t-option", 255)
-    t.assert_equals(res, 255)
+    t.assert_equals(wasm.call(cg.m, "t-option", 0), 0)
+    t.assert_equals(wasm.call(cg.m, "t-option", 255), 255)
 end
 
 -- result<bool, string>
 g.test_result_ok = function(cg)
-    local res = wasm.call(cg.m, "t-result", true)
-    t.assert_equals(true, res[1])
-    t.assert_equals(true, res[2])
+    t.assert_equals(wasm.call(cg.m, "t-result", true), {true, true})
 end
 
 g.test_result_error = function(cg)
-    -- Before this test, it's important to understand that the behavior of
-    -- `result<T, E>` in WebAssembly components can vary significantly
-    -- depending on the source language used to implement the component.
-    -- Some languages raise exceptions natively (like Python), while others
-    -- return errors as structured values (like C). This affects how the
-    -- Tarantool host receives and handles these results.
-    --
-    -- Always use `pcall(m:t_result(...))` or wrap calls in a helper if you're
-    -- unsure whether the component may raise exceptions. Use direct pattern
-    -- matching only when you're confident the backend uses safe
-    -- return-based error handling.
-    local ok, res = pcall(function()
-        return wasm.call(cg.m, "t-result", false)
-    end)
-    if not ok then
-        -- pcall itself failed (e.g. backend panicked and raised a trap)
-        t.assert_equals(ok, false)
-        t.assert_equals(type(res), "userdata")
-    else
-        t.assert_equals(ok, true)
-        t.assert_equals(res[1], false)
-        t.assert_equals(res[2], "error")
-    end
+    t.assert_equals(wasm.call(cg.m, "t-result", false), {false, "error"})
 end
 
 -- tuple

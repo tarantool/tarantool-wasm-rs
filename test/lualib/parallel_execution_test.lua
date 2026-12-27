@@ -9,18 +9,9 @@ local utils = require('utils')
 
 local g = t.group('parallel_execution')
 
-local export_component = fio.pathjoin(
-    utils.get_test_dir(),
-    'lualib', 'wasm_component_test', 'export_test', 'c', 'adder.component.wasm'
-)
-local acl_component = fio.pathjoin(
-    utils.get_test_dir(),
-    'lualib', 'wasm_component_test', 'config_acl_test', 'adder.wasm'
-)
-local run_component = fio.pathjoin(
-    utils.get_test_dir(),
-    'lualib', 'wasm_component_test', 'cancel_run_test', 'adder.component.wasm'
-)
+local export_component = utils.fixture('values-c')
+local acl_component = utils.fixture('config-python')
+local run_component = utils.fixture('command-c')
 
 local function line_count(path)
     local file = assert(io.open(path, 'r'))

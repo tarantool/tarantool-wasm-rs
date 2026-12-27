@@ -66,8 +66,15 @@ jobs:
     if: contains(fromJSON(needs.plan.outputs.jobs), 'build')
     uses: ./.github/workflows/build.yml
 
+  fixtures:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs), 'fixtures')
+    uses: ./.github/workflows/fixtures.yml
+    with:
+      abi: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'debug') }}
+
   debug:
-    needs: build
+    needs: [build, fixtures]
     uses: ./.github/workflows/debug.yml
 
   release:
@@ -100,12 +107,12 @@ jobs:
       languages: ${{ needs.plan.outputs.languages }}
 
   distrib:
-    needs: [plan, release]
+    needs: [plan, release, fixtures]
     if: contains(fromJSON(needs.plan.outputs.jobs), 'distrib')
     uses: ./.github/workflows/distrib.yml
 
   macos:
-    needs: plan
+    needs: [plan, fixtures]
     if: contains(fromJSON(needs.plan.outputs.jobs), 'macos')
     uses: ./.github/workflows/macos.yml
 
@@ -123,7 +130,7 @@ jobs:
       ${{ github.event.action == 'labeled' && format('check ({0})', github.event.label.name) ||
           github.event_name == 'workflow_dispatch' && format('check (manual {0})', inputs.suite) ||
           'check' }}
-    needs: [plan, lint, build, debug, release, ssl, sdk, integration, distrib, macos, package]
+    needs: [plan, lint, build, fixtures, debug, release, ssl, sdk, integration, distrib, macos, package]
     if: always() && needs.plan.result != 'skipped'
     runs-on: ubuntu-20.04-self-hosted
     timeout-minutes: 5

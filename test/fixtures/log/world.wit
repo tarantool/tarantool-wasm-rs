@@ -1,0 +1,9 @@
+package example:log;
+
+world log {
+  import tarantool:tarantool/types@0.3.0;
+  import tarantool:tarantool/log@0.3.0;
+  use tarantool:tarantool/types@0.3.0.{log-level, log-context};
+
+  export t-say: func(level: log-level, msg: string, ctx: option<log-context>);
+}

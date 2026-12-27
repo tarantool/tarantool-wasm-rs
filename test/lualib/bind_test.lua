@@ -1,7 +1,6 @@
 local t = require('luatest')
 local wasm = require('wasm')
 local fiber = require('fiber')
-local fio = require('fio')
 
 package.path = './test/?.lua;' .. package.path
 local utils = require('utils')
@@ -12,10 +11,7 @@ local g = t.group('bind', {
 })
 
 g.before_all(function(cg)
-    local path = fio.pathjoin(
-        utils.get_test_dir(), 'lualib', 'wasm_component_test',
-        'component_exports_test', 'adder.wasm'
-    )
+    local path = utils.fixture('values-c')
     cg.module = wasm.load(path, cg.params)
     cg.bound = wasm.bind(cg.module)
 end)
@@ -36,9 +32,10 @@ end
 g.test_interface_exports = function(cg)
     local nums = cg.bound['docs:adder/nums@0.1.0']
     t.assert_type(nums, 'table')
-    t.assert_equals(nums['t-bool'](true), true)
-    t.assert_equals(nums['t-u64'](1234567890), 1234567890)
-    t.assert_equals(nums['t-f64'](3.1415), 3.1415)
+    t.assert_equals(cg.bound['t-bool'](true), true)
+    t.assert_equals(nums['t-bool'](true), false)
+    t.assert_equals(nums['t-u64'](1234567890), 1234567890 / 2)
+    t.assert_equals(nums['t-f64'](3.1415), 3.1415 / 2)
 end
 
 g.test_concurrent_calls_keep_request_results = function(cg)
@@ -64,7 +61,7 @@ g.test_concurrent_calls_keep_request_results = function(cg)
 end
 
 g.test_runtime_interfaces_are_hidden = function(cg)
-    t.assert_equals(cg.bound['wasi:cli/run@0.2.3'], nil)
+    t.assert_equals(cg.bound['wasi:cli/run@0.2.12'], nil)
 end
 
 g.test_unknown_module = function()

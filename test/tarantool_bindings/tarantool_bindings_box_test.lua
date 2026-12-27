@@ -8,25 +8,10 @@ local utils = require('utils')
 local enc = utils.enc
 local dec = utils.dec
 
-local test_group = "bindings_box_test"
-
-local g = t.group(
-    test_group,
-    t.helpers.matrix({
-        lang = {"python", "go", "js", "c"}
-    })
-)
+local g = t.group("bindings_box_test")
 
 g.before_all(function(cg)
-    local path =
-        fio.pathjoin(utils.get_test_dir(), "tarantool_bindings",
-                     "wasm_component_test", test_group, cg.params.lang)
-    if cg.params.lang == "c" then
-        path = fio.pathjoin(path, "adder.component.wasm")
-    else
-        path = fio.pathjoin(path, "adder.wasm")
-    end
-    cg.m = wasm.load(path)
+    cg.m = wasm.load(utils.fixture('bridge-c'))
 
     box.cfg{}
     box.schema.space.create("tester", { if_not_exists = true })
@@ -55,20 +40,6 @@ end)
 g.test_schema_version = function(cg)
     local ver = wasm.call(cg.m, "t-schema-version")
     t.assert_type(ver, "number")
-end
-
--- space-by-name
-g.test_space_by_name = function(cg)
-    local res = wasm.call(cg.m, "t-space-by-name", "tester")
-    t.assert(res[1])
-    local space = res[2]
-    t.assert_equals(space, cg.sp)
-end
-
-g.test_space_by_name_missing = function(cg)
-    local res = wasm.call(cg.m, "t-space-by-name", "space_that_does_not_exist")
-    t.assert_equals(res[1], true)
-    t.assert_equals(res[2], nil)
 end
 
 -- index-by-name

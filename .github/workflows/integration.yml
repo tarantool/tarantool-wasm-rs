@@ -58,6 +58,10 @@ jobs:
           path: guests/python/
       - uses: ./.github/actions/setup-python
         if: contains(fromJSON(inputs.languages), 'python')
+      - uses: taiki-e/install-action@v2
+        if: contains(fromJSON(inputs.languages), 'python')
+        with:
+          tool: wasm-tools@1.261.0
       - name: Install Python test dependencies
         if: contains(fromJSON(inputs.languages), 'python')
         shell: bash

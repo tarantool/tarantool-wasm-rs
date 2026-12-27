@@ -1,6 +1,5 @@
 local t = require('luatest')
 local wasm = require('wasm')
-local fio = require('fio')
 local fiber = require('fiber')
 
 package.path = './test/?.lua;' .. package.path
@@ -8,15 +7,10 @@ local utils = require('utils')
 
 local g = t.group('wit_resources')
 
-local function resource_component_path()
-    return fio.pathjoin(
-        utils.get_test_dir(), 'lualib', 'wasm_component_test',
-        'resource_test', 'resource.wasm'
-    )
-end
+local resource_component = utils.fixture('resources-python')
 
 g.before_all(function(cg)
-    cg.module = wasm.load(resource_component_path())
+    cg.module = wasm.load(resource_component)
     cg.bound = wasm.bind(cg.module)
     cg.counters = cg.bound['test:resources/counters@0.1.0']
 end)
@@ -89,10 +83,10 @@ end
 
 g.test_interpreter_bindings_share_resources = function()
     local first_module = wasm.load(
-        resource_component_path(), {interpreter = true}
+        resource_component, {interpreter = true}
     )
     local second_module = wasm.load(
-        resource_component_path(), {interpreter = true}
+        resource_component, {interpreter = true}
     )
     local first = wasm.bind(first_module)
     local second = wasm.bind(second_module)
@@ -141,7 +135,7 @@ def double_latest():
 end
 
 g.test_interpreter_export_recovery_keeps_resource_ids_distinct = function()
-    local module = wasm.load(resource_component_path(), {
+    local module = wasm.load(resource_component, {
         interpreter = true, inherit_stderr = false,
     })
     local counters = wasm.bind(module)['test:resources/counters@0.1.0']
@@ -284,7 +278,7 @@ g.test_close_invalidates_session_resources = function(cg)
     t.assert_not(counter:drop())
 end
 
-local fuel_component = fio.pathjoin(fio.dirname(resource_component_path()), 'fuel.wasm')
+local fuel_component = utils.fixture('fuel')
 
 g.test_resource_method_preserves_large_integers = function()
     local module = wasm.load(fuel_component)

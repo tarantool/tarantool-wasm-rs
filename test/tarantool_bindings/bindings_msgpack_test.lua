@@ -1,6 +1,5 @@
 local t = require('luatest')
 local wasm = require('wasm')
-local fio = require('fio')
 local json = require('json')
 
 package.path = "./test/?.lua;" .. package.path
@@ -18,9 +17,7 @@ local g = t.group(
     })
 )
 
-local path =
-    fio.pathjoin(utils.get_test_dir(), "tarantool_bindings",
-                 "wasm_component_test",  test_group, "python", "adder.wasm")
+local path = utils.fixture('msgpack-c')
 local m = wasm.load(path)
 
 local invalid = t.group('bindings_msgpack_invalid')

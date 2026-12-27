@@ -1,0 +1,49 @@
+name: fixtures
+
+on:
+  workflow_call:
+    inputs:
+      abi:
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    # Docker toolchains mount the checkout from the runner.
+    runs-on: ubuntu-20.04-self-hosted
+    timeout-minutes: 60
+    env:
+      FIXTURE_GROUP: ${{ inputs.abi && 'all' || 'core' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-python
+      - uses: ./.github/actions/setup-rust
+        with:
+          rustflags: ''
+      - uses: ./.github/actions/setup-wit
+        env:
+          WKG_CONFIG_FILE: ${{ runner.temp }}/wkg-config.toml
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-tools@1.261.0
+      - uses: actions/cache@v4
+        with:
+          path: |
+            target/test-fixtures/dist
+            target/test-fixtures/stamps
+          key: fixtures-${{ env.FIXTURE_GROUP }}-${{ hashFiles('test/fixtures/**', 'wit/**/*.wit', 'third-party/wasi-tls/wit/*.wit', 'wkg.lock', 'wkg.toml', '.github/workflows/fixtures.yml') }}
+          restore-keys: fixtures-${{ env.FIXTURE_GROUP }}-
+      - name: Install and test fixture builder
+        run: |
+          python3 -m pip install -r test/fixtures/requirements.txt
+          python3 -m unittest discover -s test/fixtures -p 'test_*.py'
+      - name: Check WIT and build Lua test components
+        run: python3 test/fixtures/build.py "$FIXTURE_GROUP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-fixtures
+          path: target/test-fixtures/dist/*.wasm
+          if-no-files-found: error

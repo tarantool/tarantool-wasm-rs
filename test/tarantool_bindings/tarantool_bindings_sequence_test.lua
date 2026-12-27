@@ -5,25 +5,10 @@ local fio = require('fio')
 package.path = "./test/?.lua;" .. package.path
 local utils = require('utils')
 
-local test_group = "bindings_sequence_test"
-
-local g = t.group(
-    test_group,
-    t.helpers.matrix({
-        lang = {"python", "c", "js", "go"}
-    })
-)
+local g = t.group("bindings_sequence_test")
 
 g.before_all(function(cg)
-    local path =
-    fio.pathjoin(utils.get_test_dir(), "tarantool_bindings",
-                 "wasm_component_test", test_group, cg.params.lang)
-    if cg.params.lang == "c" then
-    path = fio.pathjoin(path, "adder.component.wasm")
-    else
-    path = fio.pathjoin(path, "adder.wasm")
-    end
-    cg.m = wasm.load(path)
+    cg.m = wasm.load(utils.fixture('sequence-c'))
 
     box.cfg{}
 end)
@@ -96,9 +81,7 @@ local metadata = t.group("bindings_sequence_metadata_test")
 
 metadata.before_all(function(cg)
     box.cfg{}
-    cg.m = wasm.load(fio.pathjoin(utils.get_test_dir(), "tarantool_bindings",
-                                  "wasm_component_test", test_group, "c",
-                                  "adder.component.wasm"))
+    cg.m = wasm.load(utils.fixture('sequence-c'))
 end)
 
 metadata.after_each(function()

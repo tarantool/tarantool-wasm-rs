@@ -1,0 +1,10 @@
+package example:zlib;
+
+world zlib {
+  import docs:adder/zlib@0.1.3;
+
+  export t-compress: func(data: list<u8>, level: u32) -> list<u8>;
+  export t-decompress: func(data: list<u8>) -> list<u8>;
+  export t-crc32: func(data: list<u8>) -> u32;
+  export t-adler32: func(data: list<u8>) -> u32;
+}

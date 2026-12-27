@@ -1,0 +1,9 @@
+package example:transaction;
+
+world transaction {
+  import tarantool:tarantool/types@0.3.0;
+  import tarantool:tarantool/transaction@0.3.0;
+  import tarantool:tarantool/log@0.3.0;
+
+  export wasi:cli/run@0.2.12;
+}

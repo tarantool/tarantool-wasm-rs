@@ -1,0 +1,5 @@
+package example:bridge;
+world go-bridge {
+    include bridge;
+    include wasi:cli/imports@0.2.12;
+}

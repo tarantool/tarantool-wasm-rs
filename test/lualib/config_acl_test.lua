@@ -15,7 +15,7 @@ local function read_file(path)
     return data
 end
 
-local wasm_path = fio.pathjoin(utils.get_test_dir(), "lualib", "wasm_component_test", "config_acl_test", "adder.wasm")
+local wasm_path = utils.fixture('config-python')
 
 local m, tmpdir
 g.before_all(function()

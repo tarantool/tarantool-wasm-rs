@@ -1,6 +1,5 @@
 local t = require("luatest")
 local wasm = require("wasm")
-local fio = require("fio")
 local socket = require("socket")
 
 package.path = "./test/?.lua;" .. package.path
@@ -8,13 +7,7 @@ local utils = require("utils")
 
 local g = t.group("tls_test")
 
-local tls_component = fio.pathjoin(
-    utils.get_test_dir(),
-    "lualib",
-    "wasm_component_test",
-    "tls_test",
-    "adder.wasm"
-)
+local tls_component = utils.fixture("tls-python")
 
 g.before_all(function(cg)
     cg.tls_module = wasm.load(tls_component)

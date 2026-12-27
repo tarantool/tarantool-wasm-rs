@@ -4,9 +4,7 @@ local wasm = require('wasm')
 local utils = require('utils')
 
 local dir = utils.get_test_dir()
-local callbacks = fio.pathjoin(dir, 'bindings', 'wasm_component_test', 'bindings_lua_callback_test')
-local path = fio.pathjoin(dir, 'lualib', 'wasm_component_test', 'export_test',
-    'c', 'adder.component.wasm')
+local path = utils.fixture('values-c')
 
 local function start_load(opts, filename)
     local done = fiber.channel(1)
@@ -113,8 +111,7 @@ local function startup(case)
     -- Distinct spellings of one file must share the same startup reservation.
     local second_path = fio.dirname(path) .. '/./' .. fio.basename(path)
     if case == 'different_paths' then
-        second_path = fio.pathjoin(dir, 'lualib', 'wasm_component_test',
-            'cancel_run_test', 'adder.component.wasm')
+        second_path = utils.fixture('command-c')
     end
     local ok, second = pcall(wasm.load, second_path, {
         interpreter = true, inherit_env = case ~= 'different_config',
@@ -168,7 +165,7 @@ local function assert_rejected(operation, target)
 end
 
 local function close_from_callback(case)
-    local module = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
+    local module = wasm.load(utils.fixture('callback-c'))
     local session = wasm.open_session(module)
     local other = wasm.open_session(module)
     local run = 'wasi:cli/run@0.2.12::run'
@@ -220,7 +217,7 @@ def invoke():
 end
 
 local function drop_interpreter()
-    local component = fio.pathjoin(callbacks, 'python', 'adder.wasm')
+    local component = utils.fixture('callback-python')
     local module = wasm.load(component, {interpreter = true})
     local alias = wasm.load(component, {interpreter = true})
     local bound = wasm.bind(module)
@@ -238,7 +235,7 @@ local function drop_interpreter()
 end
 
 local function cancel_drop()
-    local module = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
+    local module = wasm.load(utils.fixture('callback-c'))
     local session = wasm.open_session(module)
     local entered, release = fiber.channel(1), fiber.channel(1)
     local called, dropped = fiber.channel(1), fiber.channel(1)
@@ -297,7 +294,7 @@ local function drop_with_saved_proxy()
 end
 
 local function crossing_callbacks()
-    local module = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
+    local module = wasm.load(utils.fixture('callback-c'))
     local a, b = wasm.open_session(module), wasm.open_session(module)
     local entered, proceed, done = fiber.channel(2), fiber.channel(2), fiber.channel(2)
     local other = b
@@ -331,7 +328,7 @@ local function crossing_callbacks()
 end
 
 local function join_from_callback()
-    local module = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
+    local module = wasm.load(utils.fixture('callback-c'))
     local ready = fiber.channel(1)
     for _, pipe in ipairs({false, true}) do
         local checked = fiber.channel(1)
@@ -368,7 +365,7 @@ local function run_startup()
     local tmp = fio.tempdir()
     box.cfg({wal_mode = 'none', memtx_dir = tmp, wal_dir = tmp, vinyl_dir = tmp, log_level = 3})
     box.ctl.set_on_shutdown_timeout(10)
-    local module = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
+    local module = wasm.load(utils.fixture('callback-c'))
     wasm.register_callback('command-handler', function() return true end)
     local ffi = require('ffi')
     ffi.cdef('int mkfifo(const char *pathname, unsigned int mode);')
@@ -461,7 +458,7 @@ local function load_config_snapshot()
 end
 
 local function start_pool()
-    local module = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
+    local module = wasm.load(utils.fixture('callback-c'))
     local run = 'wasi:cli/run@0.2.12::run'
     -- An empty batch starts the pool without invoking the guest.
     local before = wasm.stats().runtime_setup.count
@@ -569,8 +566,7 @@ end
 
 local function cancel_cpu()
     local ffi = require('ffi')
-    local module = wasm.load(fio.pathjoin(dir, 'lualib', 'wasm_component_test',
-        'cancel_run_test', 'cpu.wasm'))
+    local module = wasm.load(utils.fixture('cpu'))
     local before = wasm.stats().instantiation.count
     local process = wasm.pipe.spawn(module)
     while wasm.stats().instantiation.count == before do fiber.sleep(0.001) end
@@ -601,7 +597,7 @@ local function cancel_cpu()
 end
 
 local function detached_run()
-    local module = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
+    local module = wasm.load(utils.fixture('callback-c'))
     local entered, proceed = fiber.channel(1), fiber.channel(1)
     wasm.register_callback('command-handler', function()
         entered:put(true)
@@ -631,7 +627,7 @@ local function detached_run()
 end
 
 local function cancel_initialization()
-    local component = fio.pathjoin(dir, 'lualib', 'wasm_component_test', 'cancel_run_test', 'start.wasm')
+    local component = utils.fixture('start')
     local module = wasm.load(component)
     for _, start in ipairs({
         function() return wasm.open_session(module) end,
@@ -661,7 +657,7 @@ local function drop_during_recovery()
     local tmp = fio.tempdir()
     local fifo = fio.pathjoin(tmp, 'input')
     assert(ffi.C.mkfifo(fifo, 384) == 0)
-    local component = fio.pathjoin(dir, 'lualib', 'wasm_component_test', 'resource_test', 'fuel.wasm')
+    local component = utils.fixture('fuel')
     local done = fiber.channel(1)
     fiber.create(function()
         done:put(wasm.load(component, {interpreter = true, stdin = fifo, max_instructions = 100}))
@@ -680,7 +676,7 @@ local function drop_during_recovery()
 end
 
 local function stale_interpreter()
-    local component = fio.pathjoin(callbacks, 'python', 'adder.wasm')
+    local component = utils.fixture('callback-python')
     local module = wasm.load(component, {interpreter = true})
     local proxy = wasm.bind(module)
     local session = wasm.open_session(module)
@@ -703,7 +699,7 @@ local function stale_interpreter()
 end
 
 local function callback_child()
-    local command = wasm.load(fio.pathjoin(callbacks, 'c', 'command.wasm'))
+    local command = wasm.load(utils.fixture('callback-c'))
     local module = wasm.load(path)
     local before = wasm.stats().runtime_setup.count
     wasm.batch(module, {})

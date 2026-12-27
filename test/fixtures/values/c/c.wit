@@ -1,0 +1,23 @@
+package example:values;
+
+world c-values {
+  include values;
+  export docs:adder/nums@0.1.0;
+  export wasi:cli/run@0.2.12;
+}
+
+package docs:adder@0.1.0 {
+  interface nums {
+    t-bool: func(x: bool) -> bool;
+    t-s8: func(x: s8) -> s8;
+    t-s16: func(x: s16) -> s16;
+    t-s32: func(x: s32) -> s32;
+    t-s64: func(x: s64) -> s64;
+    t-u8: func(x: u8) -> u8;
+    t-u16: func(x: u16) -> u16;
+    t-u32: func(x: u32) -> u32;
+    t-u64: func(x: u64) -> u64;
+    t-f32: func(x: f32) -> f32;
+    t-f64: func(x: f64) -> f64;
+  }
+}

@@ -1,15 +1,11 @@
 local t = require('luatest')
 local wasm = require('wasm')
-local fio = require('fio')
 
 package.path = "./test/?.lua;" .. package.path
 local utils = require('utils')
 
 local g = t.group('bindings_lua_callback_test')
-local path = fio.pathjoin(
-    utils.get_test_dir(), 'bindings', 'wasm_component_test',
-    'bindings_lua_callback_test', 'python', 'adder.wasm'
-)
+local path = utils.fixture('callback-python')
 
 g.before_all(function(cg)
     cg.first_module = wasm.load(path)
