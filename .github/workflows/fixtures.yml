@@ -26,6 +26,8 @@ jobs:
       - uses: ./.github/actions/setup-wit
         env:
           WKG_CONFIG_FILE: ${{ runner.temp }}/wkg-config.toml
+          # Fetch public WIT packages without the runner's Docker credentials.
+          DOCKER_CONFIG: ${{ runner.temp }}/wkg-docker
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-tools@1.261.0
