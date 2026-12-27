@@ -32,7 +32,8 @@ Comparisons also reject incompatible tuples and array or map key parts.
 
 When generating guest bindings from the repository's `wit/` directory,
 select the `adder` world explicitly. The package now also contains
-`host-bindings`.
+`host-bindings`. The `adder` world now imports `wasi:clocks/timezone`
+through `wasi:cli/command`.
 
 ### New features
 
