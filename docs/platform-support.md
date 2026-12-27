@@ -1,8 +1,27 @@
-# Platform compatibility
+# Installing the native module
 
-Linux release builds target x86-64 with Rust 1.97.0 and GLIBC >= 2.28.
-Tarantool testing covers versions >= 3.6; binaries do not require an exact
-Tarantool patch version. macOS release builds target arm64.
+The release libraries support Linux x86-64 with glibc 2.28 or later and
+macOS arm64. Tests cover Tarantool 3.6 and later. The library does not
+require an exact Tarantool patch version.
+
+## Install a release
+
+Download the library from the [GitHub release](https://github.com/tarantool/tarantool-wasm-rs/releases/latest)
+and save it in your application directory under the name below. Run the
+check from that directory. It exits silently if Lua can load the module.
+
+| Platform | Release file | Save as |
+| --- | --- | --- |
+| Linux x86-64 | `tarantool-wasm-<version>-linux-x86_64.so` | `wasm.so` |
+| macOS arm64 | `tarantool-wasm-<version>-macos-arm64.dylib` | `wasm.dylib` |
+
+```sh
+LUA_CPATH='./?.so;./?.dylib;;' tarantool -e "assert(require('wasm').load)"
+```
+
+Use the same `LUA_CPATH` when running your script. The trailing `;;` keeps
+Lua's default search paths. To use features listed as unreleased in the
+[changelog](../CHANGELOG.md), [build from source](developer_guide.md#build-from-source).
 
 ## Supported matrix
 
