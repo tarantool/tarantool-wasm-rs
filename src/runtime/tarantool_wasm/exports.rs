@@ -8,10 +8,14 @@ type ExportMap = HashMap<String, Vec<(String, ComponentFunc)>>;
 pub(crate) fn tt_wasm_export_names(module_uid: &str) -> Result<ExportMap> {
     lifecycle::ensure_running()?;
     let execution = ModuleExecution::get(module_uid, None)?;
-    let ty = execution.instance_pre.component().component_type();
     let engine = execution.instance_pre.engine();
     let mut out = HashMap::new();
-    collect_exports(engine, String::new(), ty.exports(engine), &mut out);
+    if let Some((root, _)) = &execution.export_cache.root {
+        collect_exports(engine, String::new(), root.exports(engine), &mut out);
+    } else {
+        let ty = execution.instance_pre.component().component_type();
+        collect_exports(engine, String::new(), ty.exports(engine), &mut out);
+    }
     Ok(out)
 }
 

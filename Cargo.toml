@@ -11,6 +11,9 @@ mlua = { version = "0.12.3", features = ["luajit", "module"] }
 nix = { version = "0.32.0", features = ["fs", "poll", "signal"] }
 tarantool = { version = "11.0.0", default-features = false }
 tokio = "1.54.1"
+wac-graph = "0.12.1"
+wasm-encoder = { version = "0.258.3", features = ["wasmparser"] }
+wasmparser = "0.258.3"
 wasmtime = "51.0.1"
 wasmtime-wasi = "51.0.1"
 wasmtime-wasi-http = "51.0.1"

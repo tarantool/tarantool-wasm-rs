@@ -66,7 +66,16 @@ impl SessionResources {
             store,
             out: &mut descriptors,
         };
+        let root = &execution.export_cache.root;
+        if let Some((ty, parent)) = root {
+            // lift picks the first matching descriptor. Prefer public aliases over
+            // the wrapper's type-only exports so resource methods resolve in Lua.
+            discovery.collect_instance(ty, *parent, None);
+        }
         for (name, item) in component_ty.exports(engine) {
+            if root.is_some() && !name.starts_with("types") {
+                continue;
+            }
             let index = component.get_export_index(None, name);
             discovery.collect_item(item.ty, index, None, name);
         }
@@ -214,7 +223,7 @@ impl ResourceDiscovery<'_> {
                     Some(namespace) => format!("{namespace}/{name}"),
                     None => name.to_string(),
                 };
-                self.collect_instance(&nested, parent, &nested_namespace);
+                self.collect_instance(&nested, parent, Some(&nested_namespace));
             }
             _ => {}
         }
@@ -224,11 +233,11 @@ impl ResourceDiscovery<'_> {
         &mut self,
         instance_ty: &ComponentInstance,
         parent: ComponentExportIndex,
-        namespace: &str,
+        namespace: Option<&str>,
     ) {
         for (name, item) in instance_ty.exports(self.engine) {
             let index = self.component.get_export_index(Some(&parent), name);
-            self.collect_item(item.ty, index, Some(namespace), name);
+            self.collect_item(item.ty, index, namespace, name);
         }
     }
 }

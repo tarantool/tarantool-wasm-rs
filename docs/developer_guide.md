@@ -22,6 +22,7 @@ The library exposes a Lua module named `wasm` which is built from `src/lib.rs`. 
 
 - `load(path[, opts]) -> string` – load a WASM component from file and return a module identifier. Optional `opts`
   configures the WASI context for subsequent runs.
+- [`compose(components[, opts]) -> string`](../README.md#compose-independently-built-components) – link named components and register their root as a regular module.
 - `precompile(input, output[, opts]) -> bool` – create a native component using
   the runtime's exact Wasmtime configuration.
 - `run(uid[, opts]) -> join_handle` – run a component using the `wasi:cli/run` entry point in a background
@@ -64,7 +65,7 @@ The library exposes a Lua module named `wasm` which is built from `src/lib.rs`. 
 - `inherit_network` (default: `true`) – allow the module to access host networking.
 - `allow_ip_name_lookup` (default: `true`) – enable DNS lookups.
 - `allow_tcp` / `allow_udp` (default: `true`) – enable TCP/UDP sockets.
-- `memory_limit` (default: none) – maximum size of WebAssembly linear memory in bytes, subject to the engine-level pooling bound described below.
+- `memory_limit` (default: none) – maximum size of each WebAssembly linear memory in bytes, subject to the engine-level pooling bound described below.
 - `max_instructions` (default: none) – maximum fuel (approximate instruction count) the module may consume.
 - `interpreter` (default: `false`) – enable shared interpreter singleton mode for the module path.
 - `precompiled` (default: `false`) – deserialize a trusted native artifact
@@ -100,6 +101,45 @@ through the same interpreter worker; `interpreter_call` remains a
 MessagePack-only interface. See
 `python-interpreter/README.md` for the pinned toolchain and command used to
 rebuild the Python fixture.
+
+### Component composition
+
+The Lua binding copies the graph and resolves relative paths against the
+working directory before yielding. The loader validates the graph and
+reads each distinct canonical path once. The in-memory cache compares the
+node names, paths, interface bindings, fuel mode and exact bytes of every
+input. A hit reuses the prepared component. To pick up a changed dependency,
+call `wasm.compose` again. Existing module IDs and sessions retain the
+previous code.
+
+On a miss, `tarantool_wasm/composition.rs` uses `wac-graph` to embed each
+distinct file once and instantiate it once per node. The loader follows
+aliases in the input components to bind each dependent type to the same
+provider instance as its interface. This preserves resource identity and
+keeps unrelated types with the same local name separate. For interfaces
+resolved by the host, WAC still merges implicit imports by name. Two
+components that import different WASI types under the same local name
+can therefore fail to compose.
+
+For a graph with multiple nodes, the encoder exports the entire `root`
+instance to preserve its signatures and type identities. If a public
+signature needs a type from a private dependency, the encoder first
+exports that type in an auxiliary interface without functions. It also
+re-exports `wasi:cli/run` at the top level under its original name so
+Wasmtime's `CommandPre` can find it.
+
+The loader prepares one Wasmtime `InstancePre` for the graph. For a
+multi-node graph, `ModuleExecution` resolves calls and lists Lua exports
+relative to the `root` instance. A single-node graph uses the original
+binary, just like `wasm.load`. Both paths allow a user interface named
+`root`. Sessions register public resources in export order before any
+auxiliary types. The first matching resource descriptor determines the
+handle's name and methods.
+
+Wasmtime validates the completed binary before the loader caches it.
+Some valid components cannot round-trip through `wasm-tools component wit`.
+
+### Precompiled components
 
 Wasmtime's persistent compilation cache is enabled for ordinary `.wasm`
 components when its directory is available. If cache initialization fails

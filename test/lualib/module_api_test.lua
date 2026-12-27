@@ -6,6 +6,7 @@ local g = t.group()
 g.test_public_functions = function()
     for _, name in ipairs({
         'load',
+        'compose',
         'precompile',
         'drop',
         'stats',

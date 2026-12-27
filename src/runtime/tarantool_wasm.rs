@@ -4,6 +4,7 @@
 //! helpers required to load, run and interact with WASM components.
 
 mod calls;
+pub(crate) mod composition;
 mod execution;
 mod exports;
 mod interpreter;
@@ -98,6 +99,7 @@ pub(crate) use self::{
     exports::tt_wasm_export_names,
     pipe::WasmPipeProcess,
     reentrancy::{install_call_chain, CallChain},
+    registry::tt_wasm_compose_module,
     session::{
         start_wasm_instance_call, start_wasm_instance_drop_resource, start_wasm_session_batch,
         tt_wasm_bind_instance, tt_wasm_close_instance_detached,

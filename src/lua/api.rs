@@ -57,6 +57,10 @@ pub(crate) fn create_module(lua: &Lua) -> LuaResult<LuaTable> {
     session::register(lua, &module)?;
 
     module.set("load", task::wrap(lua, OnCancel::Abort, component::load)?)?;
+    module.set(
+        "compose",
+        task::wrap(lua, OnCancel::Abort, component::compose)?,
+    )?;
     module.set("precompile", lua.create_function(component::precompile)?)?;
     module.set(
         "drop",
