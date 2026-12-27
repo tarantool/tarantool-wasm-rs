@@ -34,7 +34,6 @@ jobs:
       (github.event.action != 'labeled' ||
        contains(fromJSON('["macos-ci","distrib-ci","sdk-ci","full-ci"]'), github.event.label.name)) }}
     runs-on: ubuntu-20.04-self-hosted
-    # The Ubuntu 20.04 host Git is too old for checkout's sparse mode.
     container:
       image: docker.io/tarantool/testing:ubuntu-jammy
     timeout-minutes: 10
@@ -46,7 +45,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
-          sparse-checkout: .github/scripts
+          # Keep a full working tree. On reused runners checkout@v4 leaves
+          # sparse checkout enabled when the next job uses Git before 2.28.
+          filter: blob:none
       - name: Test CI selection
         run: python3 .github/scripts/test_ci_plan.py
       - id: plan
