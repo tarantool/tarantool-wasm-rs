@@ -26,6 +26,16 @@ g.after_each(function(cg)
     end
 end)
 
+g.test_load_http_informational_responses = function(cg)
+    -- Rebuild from the repository root.
+    -- wasm-tools component embed wit/deps/wasi-http-0.2.12.wasm -w imports --dummy \
+    --   --features informational-outbound-responses | wasm-tools component new | \
+    --   wasm-tools strip --all -o test/lualib/wasm_component_test/module_api_test/http.wasm
+    cg.module = wasm.load(fio.pathjoin(utils.get_test_dir(), 'lualib',
+        'wasm_component_test', 'module_api_test', 'http.wasm'))
+    t.assert_type(cg.module, 'string')
+end
+
 g.test_large_integers_round_trip_without_rounding = function(cg)
     cg.module = wasm.load(fio.pathjoin(utils.get_test_dir(), 'lualib',
         'wasm_component_test', 'export_test', 'c', 'adder.component.wasm'))
