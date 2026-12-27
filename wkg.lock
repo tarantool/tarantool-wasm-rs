@@ -21,24 +21,6 @@ version = "0.2.12"
 digest = "sha256:d548a7ee2a3ff65e29c452e4327b7e625813420f4bdd7e16f7e46d32c5dff8c6"
 
 [[packages]]
-name = "wasi:clocks"
-registry = "wasi.dev"
-
-[[packages.versions]]
-requirement = "=0.2.12"
-version = "0.2.12"
-digest = "sha256:29e94d379b2239df6bc23cdfc6232dc69ffeb7cc236349fab2244803c323d92b"
-
-[[packages]]
-name = "wasi:filesystem"
-registry = "wasi.dev"
-
-[[packages.versions]]
-requirement = "=0.2.12"
-version = "0.2.12"
-digest = "sha256:7f78b3697aba67d1e91aa318e178cede137a1edddbf62e3b6f7e635d180dddce"
-
-[[packages]]
 name = "wasi:http"
 registry = "wasi.dev"
 
@@ -55,21 +37,3 @@ registry = "wasi.dev"
 requirement = "=0.2.6"
 version = "0.2.6"
 digest = "sha256:8e8ebc63a7670203b2a4868c2d0ba1d73b0ed0caa1c576edfd68762d7225a312"
-
-[[packages]]
-name = "wasi:random"
-registry = "wasi.dev"
-
-[[packages.versions]]
-requirement = "=0.2.12"
-version = "0.2.12"
-digest = "sha256:27a883ca86f062bf8010a86e0d56a2bc0238125d065f6a4b41a0c3a9d8de66f3"
-
-[[packages]]
-name = "wasi:sockets"
-registry = "wasi.dev"
-
-[[packages.versions]]
-requirement = "=0.2.12"
-version = "0.2.12"
-digest = "sha256:63568c95cf05361602a64362fe4a68a4263395269a12b0b3e1cc8396eb710714"
