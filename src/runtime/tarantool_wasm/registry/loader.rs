@@ -1,5 +1,6 @@
 use super::cache::{ComponentCache, Lookup};
 use super::*;
+use std::io::Read;
 use store::stdio;
 
 type Prepared = InstancePre<SyncWasmStates>;
@@ -12,6 +13,7 @@ struct LoadRequest {
 enum Request {
     Resolve(PathBuf, Arc<Startup>, WorkerResultSender<()>),
     Load(LoadRequest, Input),
+    Compose(Composition, bool, WorkerResultSender<Prepared>),
 }
 
 enum Input {
@@ -21,26 +23,33 @@ enum Input {
 }
 
 #[cfg(target_os = "linux")]
-fn descriptor_path(file: &fs::File) -> Option<PathBuf> {
+fn path_handle(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // Pin the object without connecting to a FIFO writer.
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(path)
+}
+
+#[cfg(target_os = "linux")]
+fn proc_fd(file: &fs::File) -> String {
     use std::os::fd::AsRawFd;
-    let name = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+    format!("/proc/self/fd/{}", file.as_raw_fd())
+}
+
+#[cfg(target_os = "linux")]
+fn descriptor_path(file: &fs::File) -> Option<PathBuf> {
+    let name = fs::read_link(proc_fd(file)).ok()?;
     (name.is_absolute() && !name.as_os_str().as_encoded_bytes().ends_with(b" (deleted)"))
         .then_some(name)
 }
 
 fn resolve(path: &Path) -> Result<PathBuf> {
     #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Resolve interpreter aliases without connecting to FIFO writers.
-        if let Ok(file) = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH)
-            .open(path)
-        {
-            if let Some(name) = descriptor_path(&file) {
-                return Ok(name);
-            }
+    if let Ok(file) = path_handle(path) {
+        if let Some(name) = descriptor_path(&file) {
+            return Ok(name);
         }
     }
     #[cfg(target_os = "macos")]
@@ -96,6 +105,15 @@ impl ComponentLoader {
         Ok(ready)
     }
 
+    pub(super) fn compose(
+        graph: Composition,
+        use_fuel: bool,
+    ) -> Result<WorkerResultReceiver<Prepared>> {
+        let (result, ready) = worker_result_channel();
+        Self::submit(Request::Compose(graph, use_fuel, result))?;
+        Ok(ready)
+    }
+
     fn start() -> Result<Self> {
         let (sender, requests) = std_mpsc::channel::<Request>();
         // Serialize cache updates without holding a registry lock across I/O.
@@ -112,6 +130,10 @@ impl ComponentLoader {
                     }
                     Request::Load(request, input) if !request.result.is_closed() => {
                         request.process(&mut cache, input);
+                    }
+                    Request::Compose(graph, use_fuel, result) if !result.is_closed() => {
+                        let prepared = prepare_graph(&mut cache, graph, use_fuel, &result);
+                        let _ = result.send(prepared);
                     }
                     _ => {}
                 }
@@ -216,7 +238,9 @@ impl LoadRequest {
                     return;
                 }
                 metrics::observe_component_cache_miss();
-                compile(cache, self.key, source)
+                compile(&self.key, &source).inspect(|prepared| {
+                    cache.insert(self.key, source, prepared.clone());
+                })
             }
             Err(err) => Err(anyhow!(
                 "failed to read component `{}`: {err}",
@@ -260,17 +284,98 @@ impl LoadRequest {
     }
 }
 
-fn compile(
-    components: &mut ComponentCache<Prepared>,
-    cache_key: ComponentKey,
-    source: Vec<u8>,
+fn open_graph_input(path: &Path) -> Result<(PathBuf, fs::File)> {
+    // Even a non-blocking open of a FIFO can wake a waiting writer.
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::ErrorKind;
+
+        let handle = path_handle(path)?;
+        anyhow::ensure!(handle.metadata()?.is_file(), "expected a regular file");
+        // Reopen the pinned object, including anonymous and unlinked files.
+        // The cache compares the bytes even when a descriptor number is reused.
+        match stdio::open_input(Path::new(&proc_fd(&handle))) {
+            Ok(file) => {
+                let key = descriptor_path(&file).unwrap_or_else(|| path.to_owned());
+                return Ok((key, file));
+            }
+            // /proc can be absent or restricted in a container.
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    // Without a pinned descriptor, the path may change between stat and open.
+    let key = resolve(path)?;
+    anyhow::ensure!(fs::metadata(&key)?.is_file(), "expected a regular file");
+    let file = stdio::open_input(&key)?;
+    anyhow::ensure!(file.metadata()?.is_file(), "expected a regular file");
+    Ok((key, file))
+}
+
+fn prepare_graph(
+    cache: &mut ComponentCache<Prepared>,
+    mut graph: Composition,
+    use_fuel: bool,
+    result: &WorkerResultSender<Prepared>,
 ) -> Result<Prepared> {
+    let check_cancelled = || -> Result<()> {
+        anyhow::ensure!(!result.is_closed(), "composition cancelled");
+        lifecycle::ensure_running()
+    };
+    composition::validate(&graph)?;
+    let mut sources = composition::Sources::new();
+    for (name, spec) in &mut graph {
+        check_cancelled()?;
+        let (key, mut file) = open_graph_input(&spec.path)
+            .with_context(|| format!("component `{name}` at `{}`", spec.path.display()))?;
+        spec.path = key;
+        if sources.contains_key(&spec.path) {
+            continue;
+        }
+        let path = spec.path.display();
+        let context = || format!("failed to read component `{name}` at `{path}`");
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).with_context(context)?;
+        anyhow::ensure!(
+            Engine::detect_precompiled(&bytes).is_none(),
+            "wasm.compose does not support precompiled component `{name}` at `{path}`"
+        );
+        sources.insert(spec.path.clone(), bytes);
+    }
+    let graph = Arc::new(graph);
+    let key = ComponentKey {
+        path: graph["root"].path.clone(),
+        use_fuel,
+        precompiled: false,
+        graph: Some(Arc::clone(&graph)),
+    };
+    if let Some(prepared) = cache.get_graph(&key, &sources) {
+        metrics::observe_component_cache_hit();
+        return Ok(prepared.clone());
+    }
+    metrics::observe_component_cache_miss();
+    check_cancelled()?;
+    let prepared = if graph.len() == 1 {
+        // Avoid wrapping a standalone component and re-exporting its resource types.
+        compile(&key, &sources[&key.path])?
+    } else {
+        // Unsupported component types can panic in WAC. Keep the shared loader alive.
+        let bytes = std::panic::catch_unwind(|| composition::compose(&graph, &sources))
+            .map_err(|_| anyhow!("WAC panicked while composing components"))??;
+        check_cancelled()?;
+        compile(&key, &bytes)?
+    };
+    cache.insert_graph(key, sources, prepared.clone());
+    Ok(prepared)
+}
+
+fn compile(cache_key: &ComponentKey, source: &[u8]) -> Result<Prepared> {
     let path = &cache_key.path;
     let linker = runtime_state.linker(cache_key.use_fuel)?;
     let engine = linker.engine();
     let compilation_started = std::time::Instant::now();
     let component = if cache_key.precompiled {
-        match Engine::detect_precompiled(&source) {
+        match Engine::detect_precompiled(source) {
             Some(Precompiled::Component) => {}
             Some(Precompiled::Module) => {
                 return Err(anyhow!(
@@ -287,20 +392,65 @@ fn compile(
         }
         // Deserializing native code is unsafe for untrusted input. Lua callers
         // must opt in explicitly with `precompiled = true`.
-        unsafe { Component::deserialize(engine, &source) }?
+        unsafe { Component::deserialize(engine, source) }?
     } else {
-        if Engine::detect_precompiled(&source).is_some() {
+        if Engine::detect_precompiled(source).is_some() {
             return Err(anyhow!(
                 "precompiled component `{}` requires `precompiled = true`",
                 path.display()
             ));
         }
-        Component::from_binary(engine, &source)?
+        Component::from_binary(engine, source)?
     };
     let prepared = linker.instantiate_pre(&component)?;
     metrics::observe_compilation(compilation_started.elapsed());
 
-    components.insert(cache_key, source, prepared.clone());
-
     Ok(prepared)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use nix::fcntl::{fcntl, FcntlArg};
+    use nix::sys::memfd::{memfd_create, MFdFlags};
+    use std::io::Write;
+
+    #[test]
+    fn composition_rejects_fifo_without_opening_it() -> Result<()> {
+        let dir = nix::unistd::mkdtemp(&std::env::temp_dir().join("wasm-fifo-XXXXXX"))?;
+        let path = dir.join("input");
+        nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU)?;
+        // Older kernels also report IN_OPEN for O_PATH. Closing a real FIFO
+        // reader releases this process's POSIX lock. Closing O_PATH keeps it.
+        let fifo = fs::OpenOptions::new().read(true).write(true).open(&path)?;
+        let mut lock = libc::flock {
+            l_type: libc::F_WRLCK as _,
+            l_whence: libc::SEEK_SET as _,
+            l_start: 0,
+            l_len: 0,
+            l_pid: 0,
+        };
+        fcntl(&fifo, FcntlArg::F_SETLK(&lock))?;
+        let err = open_graph_input(&path).unwrap_err();
+        // F_GETLK ignores our own process's locks. An OFD query sees them.
+        fcntl(&fifo, FcntlArg::F_OFD_GETLK(&mut lock))?;
+        fs::remove_file(path)?;
+        fs::remove_dir(dir)?;
+        assert!(err.to_string().contains("regular file"));
+        assert_eq!(i32::from(lock.l_type), libc::F_WRLCK);
+        Ok(())
+    }
+
+    #[test]
+    fn composition_reads_anonymous_files_from_the_start() -> Result<()> {
+        let mut input = fs::File::from(memfd_create("wasm", MFdFlags::MFD_CLOEXEC)?);
+        input.write_all(b"component")?;
+        let path = PathBuf::from(proc_fd(&input));
+        let (key, mut file) = open_graph_input(&path)?;
+        assert_eq!(key, path);
+        let mut data = Vec::new();
+        file.read_to_end(&mut data)?;
+        assert_eq!(data, b"component");
+        Ok(())
+    }
 }

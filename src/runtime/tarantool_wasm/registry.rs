@@ -1,12 +1,14 @@
 mod cache;
 mod loader;
 
+use super::composition::Composition;
 use super::pipe::PipeRegistryEntry;
 use super::*;
 use cache::ComponentKey;
 use loader::ComponentLoader;
 use std::cell::RefCell;
 use std::sync::OnceLock;
+use wasmtime::component::types::ComponentItem;
 
 #[derive(Clone)]
 pub(super) enum LoadedModule {
@@ -40,16 +42,33 @@ impl ModuleExecution {
             path,
             use_fuel: config.max_instructions.is_some(),
             precompiled: config.precompiled,
+            graph: None,
         };
         let ready = ComponentLoader::load(key, config.interpreter)?;
-        let export_cache = Arc::new(ExportCache::default());
+        Self::prepare(ready, config, false).await
+    }
+
+    async fn prepare(
+        ready: WorkerResultReceiver<InstancePre<SyncWasmStates>>,
+        config: Arc<WasmConfig>,
+        wrapped: bool,
+    ) -> Result<Self> {
         let instance_pre = ready.wait_for_startup().await?;
         lifecycle::ensure_running()?;
+        let mut export_cache = ExportCache::default();
+        if wrapped {
+            let Some((ComponentItem::ComponentInstance(root), index)) =
+                instance_pre.component().get_export(None, "root")
+            else {
+                return Err(anyhow!("missing composition root instance"));
+            };
+            export_cache.root = Some((root, index));
+        }
         Ok(Self {
             instance_pre,
             fuel: config.max_instructions,
             config,
-            export_cache,
+            export_cache: Arc::new(export_cache),
         })
     }
 
@@ -342,6 +361,30 @@ pub async fn tt_wasm_load_module(path: String, config: Arc<WasmConfig>) -> Resul
         LoadedModule::Regular(ModuleExecution::load(input, config).await?)
     };
 
+    register_module(&path, uid, loaded)
+}
+
+pub(crate) async fn tt_wasm_compose_module(
+    mut graph: Composition,
+    config: Arc<WasmConfig>,
+) -> Result<String> {
+    lifecycle::ensure_running()?;
+    // Resolve all relative paths against the same directory before yielding.
+    if graph.values().any(|node| node.path.is_relative()) {
+        let cwd = std::env::current_dir()?;
+        for node in graph.values_mut() {
+            node.path = cwd.join(&node.path);
+        }
+    }
+    // A single node loads directly and may export its own interface named `root`.
+    let wrapped = graph.len() > 1;
+    let ready = ComponentLoader::compose(graph, config.max_instructions.is_some())?;
+    let execution = ModuleExecution::prepare(ready, config, wrapped).await?;
+    let uid = runtime_state.next_uid.fetch_add(1, Ordering::Relaxed);
+    register_module("composition", uid, LoadedModule::Regular(execution))
+}
+
+fn register_module(path: &str, uid: u64, loaded: LoadedModule) -> Result<String> {
     lifecycle::ensure_running()?;
     let uid = format!("{path}#{uid}");
     runtime_state

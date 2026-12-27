@@ -42,8 +42,9 @@ After changing the host contract, run `just` again. Update versioned imports
 in the fixture worlds and run `python3 test/fixtures/build.py --check-wit`.
 The builder uses the host's `wit/host.wit`, locked packages and local TLS
 override. It checks package digests against `wkg.lock` and compares interface
-names, versions and directions with the host world. This includes WAT
-except for `fuel` and `nested`, whose exports cannot be expressed in WIT.
+names, versions and directions with the host world. The WAT fixtures in
+`NO_WIT` in `build.py` have exports that WIT cannot express. The builder
+skips the WIT check for those fixtures but still validates the components.
 The Preview 1 command must export `wasi:cli/run@0.2.3` to match its adapter.
 Adapters may also add older WASI imports during compilation.
 

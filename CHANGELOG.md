@@ -37,6 +37,10 @@ through `wasi:cli/command`.
 
 ### New features
 
+`wasm.compose(components[, opts])` links independently built Wasm
+components by WIT interface and returns a module exposing the exports
+of the `root` node.
+
 Components can import `wasi:clocks/timezone`. Guests see UTC regardless
 of the server's local time zone.
 

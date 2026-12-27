@@ -6,7 +6,7 @@ use hashbrown::{Equivalent, HashMap};
 use rmpv::Value as RmpvValue;
 use wasmtime::{
     component::{
-        types::{ComponentExtern, ComponentItem, Type},
+        types::{ComponentExtern, ComponentInstance, ComponentItem, Type},
         Component, ComponentExportIndex, Instance, ResourceAny, Val,
     },
     AsContext, Store,
@@ -65,7 +65,11 @@ impl CallScratch {
     }
 }
 
-pub(super) type ExportCache = RwLock<HashMap<ExportCacheKey, ComponentExportIndex>>;
+#[derive(Default)]
+pub(super) struct ExportCache {
+    pub(super) root: Option<(ComponentInstance, ComponentExportIndex)>,
+    indices: RwLock<HashMap<ExportCacheKey, ComponentExportIndex>>,
+}
 
 // Walk actual export names rather than hashing every slash-delimited prefix
 // of a potentially long selector. WIT interface names can contain slashes.
@@ -99,7 +103,7 @@ fn nested_interface<'a>(
 impl ModuleExecution {
     pub(super) fn resolve_call_export_index(&self, job: &CallJob) -> Result<ComponentExportIndex> {
         let component = self.instance_pre.component();
-        let export_cache = &self.export_cache;
+        let export_cache = &self.export_cache.indices;
         let borrowed_key = ExportCacheKeyRef {
             interface: job.interface.as_deref(),
             func: &job.func,
@@ -110,16 +114,23 @@ impl ModuleExecution {
         }
         metrics::observe_export_cache_miss();
 
+        let parent = self.export_cache.root.as_ref().map(|(_, index)| index);
         let resolved = if let Some(interface_name) = job.interface.as_deref() {
             let interface_index = component
-                .get_export_index(None, interface_name)
-                .or_else(|| {
-                    nested_interface(
+                .get_export_index(parent, interface_name)
+                .or_else(|| match &self.export_cache.root {
+                    Some((root, _)) => nested_interface(
+                        component,
+                        parent,
+                        interface_name,
+                        root.exports(component.engine()),
+                    ),
+                    None => nested_interface(
                         component,
                         None,
                         interface_name,
                         component.component_type().exports(component.engine()),
-                    )
+                    ),
                 })
                 .ok_or_else(|| anyhow!("interface export `{}` not found", interface_name))?;
 
@@ -134,7 +145,7 @@ impl ModuleExecution {
                 })?
         } else {
             component
-                .get_export_index(None, &job.func)
+                .get_export_index(parent, &job.func)
                 .ok_or_else(|| anyhow!("function `{}` not found at top level", job.func))?
         };
 

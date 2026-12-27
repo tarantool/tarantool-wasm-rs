@@ -260,6 +260,75 @@ another. Proxies for the same shared interpreter can exchange resources. Call
 `resource:drop()` for deterministic cleanup; Lua garbage collection is a
 fallback.
 
+### Compose independently built components
+
+`wasm.compose(components[, opts])` connects WIT interfaces in memory and
+returns a regular module ID. In this example the provider implements
+`counter` and the consumer forwards both of its operations to that counter.
+
+```wit
+package test:composition@1.0.0;
+
+interface counter { next: func() -> u32; }
+interface left { next: func() -> u32; }
+interface right { next: func() -> u32; }
+
+world provider { export counter; }
+world consumer {
+    import counter;
+    export left;
+    export right;
+}
+```
+
+Run `just fixtures wat` to build the two example components from the test
+suite. The bound proxy keeps the counter alive across calls.
+
+```lua
+local wasm = require('wasm')
+local dir = 'target/test-fixtures/dist/'
+local module = wasm.compose({
+    root = {
+        path = dir .. 'composition-branch.wasm',
+        imports = {['test:composition/counter@1.0.0'] = 'counter'},
+    },
+    counter = {path = dir .. 'composition-counter.wasm'},
+})
+
+local app = wasm.bind(module)
+assert(app['test:composition/left@1.0.0'].next() == 1)
+assert(app['test:composition/right@1.0.0'].next() == 2)
+wasm.drop(module)
+```
+
+Each node has a `path` to a regular binary component file and an optional
+`imports` table. Each key must match both the imported and exported
+interface name exactly, including any version. The value names the node
+that provides the interface. The host resolves remaining imports, including
+Tarantool and WASI. Only the exports of `root` are visible to callers.
+
+Types imported with WIT `use` follow the interface binding automatically.
+For example, if a component imports `storage` and declares
+`use storage.{item as stored-item};`, bind only the `storage` interface.
+The component receives the provider's `item` type under its local name
+`stored-item`. Other providers can use the same type name independently.
+
+Resource handles use the first matching type declaration exported by
+`root`. If that interface defines a `read` method, you can call
+`item:read()` even when another interface returned the handle. Methods
+exported only by a dependency stay private.
+
+Dependencies can have their own imports. Every node must be reachable
+from `root` and the graph must be acyclic. Consumers referencing the same
+node share its state within one execution. Give the same file two node
+names to get separate instances. Each `wasm.call` and each batch item
+starts with a fresh graph. Sessions and bound proxies retain the graph.
+
+All nodes share the same host permissions and fuel budget. Only compose
+components you trust with these permissions. The `memory_limit` option
+applies to each linear memory separately. Composition accepts the regular
+load options except for `interpreter = true` and `precompiled = true`.
+
 ### Exchange streaming data with a command component
 
 `wasm.pipe.spawn` creates a fresh `wasi:cli/run` instance and installs bounded
@@ -529,6 +598,7 @@ The complete option reference is in the
 
 ```text
 load(path[, opts])                         -> module_uid
+compose(components[, opts])                -> module_uid
 exports(module_uid)                        -> table
 bind(module_uid)                           -> table
 call(module_uid, function, ...)            -> value

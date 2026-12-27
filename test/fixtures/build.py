@@ -19,6 +19,8 @@ HERE = Path(__file__).resolve().parent
 OUT = ROOT / "target/test-fixtures"
 IMAGES = json.loads((HERE / "images.json").read_text())
 FLAGS = {"c": ["-Ibindings", "-O2"], "go": ["-scheduler=none", "-panic-unwind=explicit"]}
+# WIT cannot represent nested instances, raw resources or a renamed instance re-export.
+NO_WIT = {"nested", "fuel", "composition-methods", "composition-api"}
 
 
 def fixtures():
@@ -200,8 +202,7 @@ def build(key, lang, path, config, tools, only_check):
             shutil.copyfile(src, work / dest)
         if lang in IMAGES:
             check(work / "wit", world)
-        elif lang == "wat" and key not in ("nested", "fuel"):
-            # Nested instances and raw resource exports have no WIT equivalent.
+        elif lang == "wat" and key not in NO_WIT:
             check(path, "root")
         if only_check:
             if lang == "wat":

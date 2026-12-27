@@ -1,11 +1,14 @@
 use mlua::prelude::*;
+use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
 use super::args::parse_required_string;
 use super::config::parse_config_table;
 use super::task::Task;
 use crate::runtime::tarantool_wasm::{
-    tt_wasm_drop_module, tt_wasm_load_module, tt_wasm_precompile_component, WasmConfig,
+    composition::{ComponentSpec, Composition},
+    tt_wasm_compose_module, tt_wasm_drop_module, tt_wasm_load_module, tt_wasm_precompile_component,
+    WasmConfig,
 };
 
 /// Load a WebAssembly component and return its unique identifier.
@@ -33,6 +36,72 @@ pub(super) async fn load(lua: Lua, args: LuaMultiValue) -> LuaResult<String> {
     tt_wasm_load_module(path, cfg)
         .await
         .map_err(LuaError::runtime)
+}
+
+fn composition_string(value: LuaValue, field: &str) -> LuaResult<String> {
+    match value {
+        LuaValue::String(s) if !s.as_bytes().is_empty() => Ok(s.to_str()?.to_string()),
+        _ => Err(LuaError::runtime(format!(
+            "expected {field} as a non-empty string"
+        ))),
+    }
+}
+
+fn parse_component(value: LuaValue) -> LuaResult<ComponentSpec> {
+    let LuaValue::Table(spec) = value else {
+        return Err(LuaError::runtime("expected a component table"));
+    };
+    let mut path = None;
+    let mut imports = BTreeMap::new();
+    for pair in spec.pairs::<LuaValue, LuaValue>() {
+        let (key, value) = pair?;
+        let field = composition_string(key, "component field")?;
+        match field.as_str() {
+            "path" => path = Some(composition_string(value, "path")?.into()),
+            "imports" => {
+                let LuaValue::Table(bindings) = value else {
+                    return Err(LuaError::runtime("expected imports as a table"));
+                };
+                for binding in bindings.pairs::<LuaValue, LuaValue>() {
+                    let (interface, provider) = binding?;
+                    imports.insert(
+                        composition_string(interface, "import name")?,
+                        composition_string(provider, "provider name")?,
+                    );
+                }
+            }
+            _ => {
+                return Err(LuaError::runtime(format!(
+                    "unknown component field `{field}`"
+                )))
+            }
+        }
+    }
+    let path = path.ok_or_else(|| LuaError::runtime("missing component path"))?;
+    Ok(ComponentSpec { path, imports })
+}
+
+/// Load a graph of components as one module exposing the exports of `root`.
+pub(super) async fn compose(
+    _: Lua,
+    (components, options): (LuaTable, Option<LuaTable>),
+) -> LuaResult<String> {
+    let config = parse_config_table(options)?;
+    if config.interpreter || config.precompiled {
+        return Err(LuaError::runtime(
+            "wasm.compose does not support interpreter or precompiled mode",
+        ));
+    }
+    let mut graph = Composition::new();
+    for pair in components.pairs::<LuaValue, LuaValue>() {
+        let (key, value) = pair?;
+        let name = composition_string(key, "component name")?;
+        let spec = parse_component(value).with_context(|_| format!("component `{name}`"))?;
+        graph.insert(name, spec);
+    }
+    tt_wasm_compose_module(graph, Arc::new(config))
+        .await
+        .map_err(|err| LuaError::runtime(format!("{err:#}")))
 }
 
 /// Precompile a component for faster subsequent loads.

@@ -82,8 +82,33 @@ g.test_precompiled_component = function()
     t.assert_equals(ok, false)
     t.assert_str_contains(tostring(err), 'requires `precompiled = true`')
 
+    local graph = {root = {path = artifact}}
+    local message = 'wasm.compose does not support precompiled component '
+    t.assert_error_msg_contains(message .. '`root`', wasm.compose, graph)
+    graph.dep = graph.root
+    graph.root = {
+        path = utils.fixture('composition-branch'),
+        imports = {['test:composition/counter@1.0.0'] = 'dep'},
+    }
+    t.assert_error_msg_contains(message .. '`dep`', wasm.compose, graph)
+
     local module = wasm.load(artifact, {precompiled = true})
     t.assert_equals(wasm.call(module, 'docs:adder/nums@0.1.0::t-s16', 84), 42)
     wasm.drop(module)
     fio.rmtree(tmpdir)
+end
+
+g.test_compose_unlinked_file = function()
+    t.skip_if(jit.os ~= 'Linux', 'requires /proc/self/fd')
+    local dir = fio.tempdir()
+    local path = fio.pathjoin(dir, 'counter.wasm')
+    assert(fio.copyfile(utils.fixture('composition-counter'), path))
+    local file = assert(fio.open(path, {'O_RDONLY'}))
+    assert(fio.rmtree(dir))
+    local ok, module = pcall(wasm.compose, {
+        root = {path = '/proc/self/fd/' .. file.fh},
+    })
+    file:close()
+    t.assert(ok, tostring(module))
+    t.assert(wasm.drop(module))
 end

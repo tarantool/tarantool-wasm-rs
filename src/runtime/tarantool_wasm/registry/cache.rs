@@ -1,6 +1,6 @@
 use std::io::{self, Read};
 
-use super::{PathBuf, VecDeque};
+use super::{composition::Sources, Arc, Composition, PathBuf, VecDeque};
 use hashbrown::HashMap;
 
 const CAPACITY: usize = 32;
@@ -10,10 +10,16 @@ pub(super) struct ComponentKey {
     pub(super) path: PathBuf,
     pub(super) use_fuel: bool,
     pub(super) precompiled: bool,
+    pub(super) graph: Option<Arc<Composition>>,
+}
+
+enum Source {
+    File(Vec<u8>),
+    Graph(Sources),
 }
 
 struct Entry<T> {
-    source: Vec<u8>,
+    source: Source,
     prepared: T,
 }
 
@@ -45,7 +51,12 @@ impl<T> ComponentCache<T> {
 
     pub(super) fn get(&self, key: &ComponentKey, source: &[u8]) -> Option<&T> {
         let entry = self.entries.get(key)?;
-        (entry.source == source).then_some(&entry.prepared)
+        matches!(&entry.source, Source::File(bytes) if bytes == source).then_some(&entry.prepared)
+    }
+
+    pub(super) fn get_graph(&self, key: &ComponentKey, sources: &Sources) -> Option<&T> {
+        let entry = self.entries.get(key)?;
+        matches!(&entry.source, Source::Graph(bytes) if bytes == sources).then_some(&entry.prepared)
     }
 
     pub(super) fn lookup(
@@ -53,7 +64,11 @@ impl<T> ComponentCache<T> {
         key: &ComponentKey,
         mut file: impl Read,
     ) -> io::Result<Lookup<'_, T>> {
-        let Some(entry) = self.entries.get(key) else {
+        let Some(Entry {
+            source: Source::File(bytes),
+            prepared,
+        }) = self.entries.get(key)
+        else {
             let mut source = Vec::new();
             file.read_to_end(&mut source)?;
             return Ok(Lookup::Miss(source));
@@ -68,15 +83,15 @@ impl<T> ComponentCache<T> {
                 result => &self.scratch[..result?],
             };
             if chunk.is_empty() {
-                return Ok(if matched == entry.source.len() {
-                    Lookup::Hit(&entry.prepared)
+                return Ok(if matched == bytes.len() {
+                    Lookup::Hit(prepared)
                 } else {
-                    Lookup::Miss(entry.source[..matched].to_vec())
+                    Lookup::Miss(bytes[..matched].to_vec())
                 });
             }
-            if !entry.source[matched..].starts_with(chunk) {
+            if !bytes[matched..].starts_with(chunk) {
                 let mut source = Vec::with_capacity(matched + chunk.len());
-                source.extend_from_slice(&entry.source[..matched]);
+                source.extend_from_slice(&bytes[..matched]);
                 source.extend_from_slice(chunk);
                 file.read_to_end(&mut source)?;
                 return Ok(Lookup::Miss(source));
@@ -86,6 +101,14 @@ impl<T> ComponentCache<T> {
     }
 
     pub(super) fn insert(&mut self, key: ComponentKey, source: Vec<u8>, prepared: T) {
+        self.insert_entry(key, Source::File(source), prepared)
+    }
+
+    pub(super) fn insert_graph(&mut self, key: ComponentKey, sources: Sources, prepared: T) {
+        self.insert_entry(key, Source::Graph(sources), prepared)
+    }
+
+    fn insert_entry(&mut self, key: ComponentKey, source: Source, prepared: T) {
         let entry = Entry { source, prepared };
         // Recompiling a path replaces its value without changing its FIFO position.
         if let Some(current) = self.entries.get_mut(&key) {
@@ -160,6 +183,7 @@ mod tests {
             path: format!("{id}.wasm").into(),
             use_fuel: false,
             precompiled: false,
+            graph: None,
         }
     }
 
