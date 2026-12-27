@@ -91,6 +91,11 @@ recompiling unchanged components after a Tarantool restart. If its directory is
 unavailable, the runtime logs a warning and continues without the disk cache;
 the in-memory component cache remains active.
 
+`wasm.load` accepts components built with the WASI HTTP feature
+`informational-outbound-responses`. Wasmtime 51.0.1 traps with
+`not implemented` if a guest calls `response-outparam.send-informational`.
+Send only the final response and skip HTTP 1xx responses.
+
 Both the regular and fuel-enabled Wasmtime engines use the pooling instance
 allocator. Component metadata, core instances, linear memories, tables, async
 stacks, and GC heaps are taken from preallocated pools and returned when the

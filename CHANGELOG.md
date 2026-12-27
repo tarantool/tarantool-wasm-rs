@@ -42,6 +42,9 @@ of the server's local time zone.
 
 ### Fixes
 
+`wasm.load` now accepts components that import the WASI HTTP
+`send-informational` method. Calling it still traps in Wasmtime 51.0.1.
+
 `wasm.load` now reports errors when Wasmtime fails to register host
 interfaces.
 
