@@ -1,11 +1,9 @@
 local fio = require('fio')
 local popen = require('popen')
 local t = require('luatest')
+local utils = require('test.utils')
 
-package.path = './test/?.lua;' .. package.path
-local utils = require('utils')
-
-local g = t.group('shutdown_test')
+local g = t.group()
 
 g.after_each(function(cg)
     if cg.child ~= nil then
@@ -14,12 +12,8 @@ g.after_each(function(cg)
 end)
 
 g.test_workers_are_joined_before_shutdown = function(cg)
-    local child_script = fio.pathjoin(
-        utils.get_test_dir(), 'lualib', 'shutdown_child.lua'
-    )
-    local env = os.environ()
-    env.LUA_PATH = package.path
-    env.LUA_CPATH = package.cpath
+    local child_script = fio.abspath('test/lualib/shutdown_child.lua')
+    local env = utils.child_env()
 
     local child, err = popen.new({arg[-1], child_script}, {
         env = env,
@@ -30,28 +24,25 @@ g.test_workers_are_joined_before_shutdown = function(cg)
     t.assert(child, err)
     cg.child = child
 
-    local ready, ready_err = child:read({timeout = 120})
-    if ready == nil then
+    local function fail(reason)
         local stderr = child:read({stderr = true, timeout = 0}) or ''
-        t.fail(('child setup failed: %s; stderr: %s'):format(
-            ready_err, stderr
-        ))
+        t.fail(('%s\n%s'):format(reason, stderr))
     end
-    t.assert_equals(ready, 'ready\n')
+
+    local ready, ready_err = child:read({timeout = 120})
+    if ready ~= 'ready\n' then
+        fail(ready_err or ('unexpected child output %q'):format(ready))
+    end
 
     local written, write_err = child:write('shutdown\n', {timeout = 5})
     t.assert(written, write_err)
 
     local status, wait_err = child:wait({timeout = 30})
     if status == nil then
-        local stderr = child:read({stderr = true, timeout = 0}) or ''
-        t.fail(('%s; stderr: %s'):format(wait_err, stderr))
+        fail(wait_err)
     end
     t.assert_equals(status.state, 'exited')
     if status.exit_code ~= 0 then
-        local stderr = child:read({stderr = true, timeout = 0}) or ''
-        t.fail(('child exited with %d; stderr: %s'):format(
-            status.exit_code, stderr
-        ))
+        fail(('child exited with %d'):format(status.exit_code))
     end
 end

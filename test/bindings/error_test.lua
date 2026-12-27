@@ -1,0 +1,104 @@
+local t = require('luatest')
+local wasm = require('wasm')
+local utils = require('test.utils')
+
+local g = t.group()
+
+g.before_all(function(cg)
+    cg.m = wasm.load(utils.fixture('error-c'))
+end)
+
+g.after_all(function(cg)
+    wasm.drop(cg.m)
+end)
+
+g.before_each(function(cg)
+    wasm.call(cg.m, 't-clear')
+end)
+
+g.test_error_new_without_context = function(cg)
+    local err = wasm.call(cg.m, 't-new', 71, 'Connection timeout')
+
+    t.assert_equals(type(err), 'table')
+    t.assert_equals(err.message, 'Connection timeout')
+    t.assert_equals(err['error-type'], 'Unknown')
+    t.assert_equals(err.code, 71)
+    t.assert_equals(err.file, nil)
+    t.assert_equals(err.line, nil)
+end
+
+g.test_error_new_with_context = function(cg)
+    local err = wasm.call(
+        cg.m, 't-new-with-location', 71, 'Connection timeout', 'input.lua', 42
+    )
+
+    t.assert_equals(type(err), 'table')
+    t.assert_equals(err.message, 'Connection timeout')
+    t.assert_equals(err['error-type'], 'Unknown')
+    t.assert_equals(err.code, 71)
+    t.assert_equals(err.file, 'input.lua')
+    t.assert_equals(err.line, 42)
+end
+
+g.test_error_set_and_last = function(cg)
+    local res = wasm.call(cg.m, 't-last')
+    t.assert_equals(res, nil)
+
+    local err = wasm.call(
+        cg.m, 't-new-with-location', 71, 'Connection timeout', 'input.lua', 42
+    )
+    res = wasm.batch(cg.m, {
+        {'t-set', err},
+        {'t-last'},
+    })
+    t.assert_equals(res[1], nil)
+
+    local unpacked = res[2]
+
+    t.assert_equals(unpacked.message, 'Connection timeout')
+    t.assert_equals(unpacked.code, 71)
+    t.assert_equals(unpacked['error-type'], 'ClientError')
+    t.assert_equals(unpacked.file, 'input.lua')
+    t.assert_equals(unpacked.line, 42)
+end
+
+g.test_error_set_replaces_embedded_nul = function(cg)
+    local err =
+        wasm.call(cg.m, 't-new', 71, 'before' .. string.char(0) .. 'after')
+    local res = wasm.batch(cg.m, {
+        {'t-set', err},
+        {'t-last'},
+    })
+    t.assert_equals(res[1], nil)
+    t.assert_equals(res[2].message, 'before�after')
+end
+
+g.test_error_clear = function(cg)
+    local err = wasm.call(
+        cg.m, 't-new-with-location', 71, 'Connection timeout', 'input.lua', 42
+    )
+    local res = wasm.batch(cg.m, {
+        {'t-clear'},
+        {'t-last'},
+        {'t-set', err},
+        {'t-last'},
+        {'t-clear'},
+        {'t-last'},
+    })
+    t.assert_equals(res[1], nil)
+    t.assert_equals(res[2], nil)
+    t.assert_equals(res[3], nil)
+    t.assert_type(res[4], 'table')
+    t.assert_equals(res[5], nil)
+    t.assert_equals(res[6], nil)
+end
+
+g.test_error_to_string = function(cg)
+    local err = wasm.call(
+        cg.m, 't-new-with-location', 71, 'Connection timeout', 'input.lua', 42
+    )
+    local err_string = wasm.call(cg.m, 't-to-string', err)
+    t.assert_equals(
+        err_string, '[71] Unknown: Connection timeout (at input.lua:42)'
+    )
+end

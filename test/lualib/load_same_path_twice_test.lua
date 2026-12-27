@@ -1,11 +1,9 @@
 local t = require('luatest')
 local wasm = require('wasm')
 local fio = require('fio')
+local utils = require('test.utils')
 
-package.path = "./test/?.lua;" .. package.path
-local utils = require('utils')
-
-local g = t.group("load_same_path")
+local g = t.group()
 
 g.test_load_same_path_twice = function()
     local path = utils.fixture('values-c')
@@ -13,8 +11,8 @@ g.test_load_same_path_twice = function()
     local m2 = wasm.load(path)
     t.assert_not_equals(m1, m2)
 
-    t.assert_equals(wasm.call(m1, "docs:adder/nums@0.1.0::t-s16", 2), 1)
-    t.assert_equals(wasm.call(m2, "docs:adder/nums@0.1.0::t-s16", 4), 2)
+    t.assert_equals(wasm.call(m1, 'docs:adder/nums@0.1.0::t-s16', 2), 1)
+    t.assert_equals(wasm.call(m2, 'docs:adder/nums@0.1.0::t-s16', 4), 2)
 
     wasm.drop(m1)
     wasm.drop(m2)
@@ -51,12 +49,13 @@ end
 g.test_cached_path_rechecks_bytes_and_replaced_symlinks = function()
     local source = utils.fixture('values-c')
     local dir = fio.tempdir()
-    local path, target = fio.pathjoin(dir, 'component'), fio.pathjoin(dir, 'target')
+    local path, target =
+        fio.pathjoin(dir, 'component'), fio.pathjoin(dir, 'target')
     t.assert(fio.copyfile(source, path))
     t.assert(fio.copyfile(source, target))
     t.assert(wasm.drop(wasm.load(path)))
 
-    -- A warm path can become an alias for another component with identical bytes.
+    -- A cached path can alias a different component with the same bytes.
     t.assert(fio.unlink(path))
     t.assert(fio.symlink(target, path))
     local misses = wasm.stats().cache.components.misses
@@ -75,16 +74,16 @@ end
 g.test_precompiled_component = function()
     local path = utils.fixture('values-c')
     local tmpdir = fio.tempdir()
-    local artifact = fio.pathjoin(tmpdir, "adder.cwasm")
+    local artifact = fio.pathjoin(tmpdir, 'adder.cwasm')
 
     t.assert_equals(wasm.precompile(path, artifact), true)
 
     local ok, err = pcall(wasm.load, artifact)
     t.assert_equals(ok, false)
-    t.assert_str_contains(tostring(err), "requires `precompiled = true`")
+    t.assert_str_contains(tostring(err), 'requires `precompiled = true`')
 
-    local module = wasm.load(artifact, { precompiled = true })
-    t.assert_equals(wasm.call(module, "docs:adder/nums@0.1.0::t-s16", 84), 42)
+    local module = wasm.load(artifact, {precompiled = true})
+    t.assert_equals(wasm.call(module, 'docs:adder/nums@0.1.0::t-s16', 84), 42)
     wasm.drop(module)
     fio.rmtree(tmpdir)
 end

@@ -3,20 +3,16 @@ local fio = require('fio')
 local socket = require('socket')
 local t = require('luatest')
 local wasm = require('wasm')
+local utils = require('test.utils')
 
-package.path = './test/?.lua;' .. package.path
-local utils = require('utils')
-
-local g = t.group('parallel_execution')
+local g = t.group()
 
 local export_component = utils.fixture('values-c')
 local acl_component = utils.fixture('config-python')
 local run_component = utils.fixture('command-c')
 
 local function line_count(path)
-    local file = assert(io.open(path, 'r'))
-    local content = file:read('*a')
-    file:close()
+    local content = utils.read_file(path)
     local count = 0
     for _ in content:gmatch('[^\n]+') do
         count = count + 1
@@ -119,9 +115,8 @@ g.test_stateless_scratch_is_cleared_after_partial_lowering = function()
     -- before rejecting the invalid s16 port, leaving a partially filled
     -- argument scratch buffer on the error path.
     for _ = 1, 32 do
-        local ok, err = pcall(
-            wasm.call, module_uid, 'foo', '127.0.0.1', 'invalid'
-        )
+        local ok, err =
+            pcall(wasm.call, module_uid, 'foo', '127.0.0.1', 'invalid')
         t.assert_not(ok)
         t.assert_str_contains(tostring(err), 'expected s16')
     end
@@ -148,10 +143,15 @@ g.test_concurrent_session_calls_wake_the_right_fibers = function()
                     local expected = worker_id * 1000 + call
                     local actual = wasm.session_call(session, 't-u32', expected)
                     if tonumber(actual) ~= expected then
-                        error(string.format(
-                            'worker %d call %d expected %d, got %s',
-                            worker_id, call, expected, tostring(actual)
-                        ))
+                        error(
+                            string.format(
+                                'worker %d call %d expected %d, got %s',
+                                worker_id,
+                                call,
+                                expected,
+                                tostring(actual)
+                            )
+                        )
                     end
                 end
             end)
@@ -184,10 +184,13 @@ g.test_session_scratch_is_cleared_after_call_and_batch_errors = function()
     })
     t.assert_not(ok)
     t.assert_str_contains(tostring(err), 'expected s32')
-    t.assert_equals(wasm.session_batch(session, {
-        {'t-u32', 29},
-        {'t-s32', 31},
-    }), {29, 31})
+    t.assert_equals(
+        wasm.session_batch(session, {
+            {'t-u32', 29},
+            {'t-s32', 31},
+        }),
+        {29, 31}
+    )
 
     t.assert(wasm.close_session(session))
     t.assert(wasm.drop(module_uid))
@@ -211,10 +214,15 @@ g.test_distinct_sessions_complete_in_parallel = function()
                         sessions[worker_id], 't-u32', expected
                     )
                     if tonumber(actual) ~= expected then
-                        error(string.format(
-                            'worker %d call %d expected %d, got %s',
-                            worker_id, call, expected, tostring(actual)
-                        ))
+                        error(
+                            string.format(
+                                'worker %d call %d expected %d, got %s',
+                                worker_id,
+                                call,
+                                expected,
+                                tostring(actual)
+                            )
+                        )
                     end
                 end
             end)
@@ -251,8 +259,10 @@ g.test_background_runs_make_progress_in_parallel = function()
     end
 
     local deadline = fiber.clock() + 2
-    while (line_count(outputs[1]) < 3 or line_count(outputs[2]) < 3)
-        and fiber.clock() < deadline do
+    while
+        (line_count(outputs[1]) < 3 or line_count(outputs[2]) < 3)
+        and fiber.clock() < deadline
+    do
         fiber.sleep(0.01)
     end
     t.assert_ge(line_count(outputs[1]), 3)
@@ -265,7 +275,9 @@ end
 
 g.test_cancel_while_another_fiber_joins = function()
     local module = wasm.load(run_component, {
-        inherit_env = false, env = {INF = 'True'}, inherit_stdout = false,
+        inherit_env = false,
+        env = {INF = 'True'},
+        inherit_stdout = false,
     })
     local handle = wasm.run(module)
     local waiter = fiber.create(wasm.join, handle)
@@ -279,7 +291,9 @@ end
 
 g.test_cancelled_join_releases_run_handle = function()
     local module_uid = wasm.load(run_component, {
-        inherit_env = false, env = {INF = 'True'}, inherit_stdout = false,
+        inherit_env = false,
+        env = {INF = 'True'},
+        inherit_stdout = false,
     })
     local handle = wasm.run(module_uid)
     local first = fiber.create(wasm.join, handle)
@@ -300,7 +314,10 @@ end
 
 g.test_concurrent_join_preserves_success_and_trap = function()
     local good = wasm.load(run_component, {inherit_env = false})
-    local bad = wasm.load(run_component, {inherit_env = false, env = {TRAP = 'True'}})
+    local bad = wasm.load(
+        run_component,
+        {inherit_env = false, env = {TRAP = 'True'}}
+    )
     local good_handle = wasm.run(good)
     local bad_handle = wasm.run(bad)
     local done = fiber.channel(2)

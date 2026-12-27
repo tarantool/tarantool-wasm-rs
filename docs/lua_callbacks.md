@@ -193,7 +193,7 @@ A stable release should move it into the versioned Tarantool WIT package so
 guest toolchains consume the same published contract.
 
 The integration test in
-`test/bindings/bindings_lua_callback_test.lua` covers structured values,
+`test/bindings/lua_callback_test.lua` covers structured values,
 resources created before registration, replacement observed by two component
 instances, direct and cyclic reentrancy, interpreter instances, Tarantool
 fiber yields, Lua coroutine yields, timeout, resource drop, invalid names, and

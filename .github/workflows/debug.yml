@@ -21,13 +21,18 @@ jobs:
         with:
           name: test-fixtures
           path: target/test-fixtures/dist
+      - name: Check Lua tests
+        run: |
+          apt-cache show lua-check >/dev/null 2>&1 || apt-get update
+          apt-get install -y lua-check
+          luacheck test
       - name: Run all tests
         env:
           TWR_TEST_ABI: '1'
-        run: timeout --kill-after=10s 1800s luatest -v -l luatest.log
+        run: VARDIR="$PWD/target/luatest" timeout --kill-after=10s 1800s luatest -v
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ubuntu-debug-log
-          path: luatest.log
+          path: target/luatest/**/*.log
           if-no-files-found: warn

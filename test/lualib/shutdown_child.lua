@@ -10,8 +10,7 @@ box.cfg{
     log_level = 7,
 }
 box.ctl.set_on_shutdown_timeout(10)
-
-local utils = require('utils')
+local utils = require('test.utils')
 
 -- Session and interpreter shutdown only require a live persistent worker.
 -- Keep their fixture small so debug Wasmtime compilation does not dominate
@@ -109,7 +108,9 @@ local ffi = require('ffi')
 ffi.cdef('int mkfifo(const char *pathname, unsigned int mode);')
 local fifo = fio.pathjoin(workdir, 'component')
 assert(ffi.C.mkfifo(fifo, 384) == 0)
-_G.shutdown_load = fiber.create(function() pcall(wasm.load, fifo) end)
+_G.shutdown_load = fiber.create(function()
+    pcall(wasm.load, fifo)
+end)
 _G.shutdown_writer = assert(fio.open(fifo, {'O_WRONLY'}))
 assert(fio.unlink(fifo))
 report_setup('component stream waiting for data')

@@ -1,15 +1,16 @@
 -- Isolated process: a blocked TX thread cannot run an in-process timeout.
 local fio = require('fio')
-local utils = require('utils')
+local utils = require('test.utils')
 local fiber = require('fiber')
+local workdir = assert(os.getenv('WASM_TXN_WORKDIR'))
 local scenario = assert(os.getenv('WASM_TXN_SCENARIO'))
 local engine = assert(os.getenv('WASM_TXN_ENGINE'))
 assert(engine == 'memtx' or engine == 'vinyl')
 box.cfg{
-    memtx_dir = assert(os.getenv('WASM_TXN_WORKDIR')),
-    wal_dir = os.getenv('WASM_TXN_WORKDIR'),
-    vinyl_dir = os.getenv('WASM_TXN_WORKDIR'),
-    log = fio.pathjoin(os.getenv('WASM_TXN_WORKDIR'), 'tarantool.log'),
+    memtx_dir = workdir,
+    wal_dir = workdir,
+    vinyl_dir = workdir,
+    log = fio.pathjoin(workdir, 'tarantool.log'),
     -- Vinyl must work independently of the memtx transaction manager.
     memtx_use_mvcc_engine = engine == 'memtx' and scenario ~= 'non_mvcc',
 }
@@ -17,24 +18,37 @@ box.ctl.set_on_shutdown_timeout(10)
 -- Registered before the runtime so this check runs after its shutdown hook.
 local check_shutdown
 if scenario == 'shutdown' or scenario == 'shutdown_cpu' then
-    box.ctl.on_shutdown(function() check_shutdown() end)
+    box.ctl.on_shutdown(function()
+        check_shutdown()
+    end)
 end
 local wasm = require('wasm')
 local component = utils.fixture('pipe-txn-c')
 local m
-if scenario ~= 'run' and scenario ~= 'iterator_error' then m = wasm.load(component) end
+if scenario ~= 'run' and scenario ~= 'iterator_error' then
+    m = wasm.load(component)
+end
 local space = box.schema.space.create('pipe_txn', {engine = engine})
 assert(space.engine == engine)
-if engine == 'vinyl' then assert(not box.cfg.memtx_use_mvcc_engine) end
+if engine == 'vinyl' then
+    assert(not box.cfg.memtx_use_mvcc_engine)
+end
 space:create_index('primary')
 
 local function response(p, timeout)
     local data = ''
     local deadline = fiber.clock() + timeout / 1000
     while not data:find('\n', 1, true) do
-        local remaining = math.max(1, math.floor((deadline - fiber.clock()) * 1000))
-        assert(fiber.clock() < deadline, 'timed out waiting for response: ' .. data)
-        local chunk, eof = p:read({stream = 'stdout', max_bytes = 4096, timeout_ms = remaining})
+        local remaining =
+            math.max(1, math.floor((deadline - fiber.clock()) * 1000))
+        assert(
+            fiber.clock() < deadline, 'timed out waiting for response: ' .. data
+        )
+        local chunk, eof = p:read({
+            stream = 'stdout',
+            max_bytes = 4096,
+            timeout_ms = remaining,
+        })
         data = data .. (chunk or '')
         assert(not eof or data:find('\n', 1, true), 'unexpected EOF: ' .. data)
     end
@@ -65,14 +79,18 @@ local function no_transaction_fibers()
     -- Only names are needed. Native backtrace symbol resolution can crash
     -- during shutdown on macOS release builds.
     for _, info in pairs(fiber.info({bt = false})) do
-        if info.name == 'wasm-tx' then return false end
+        if info.name == 'wasm-tx' then
+            return false
+        end
     end
     return true
 end
 
 local function wait_cleanup()
     local deadline = fiber.clock() + 5
-    while not no_transaction_fibers() and fiber.clock() < deadline do fiber.sleep(0.01) end
+    while not no_transaction_fibers() and fiber.clock() < deadline do
+        fiber.sleep(0.01)
+    end
     assert(no_transaction_fibers(), 'transaction fiber leaked')
 end
 
@@ -81,24 +99,29 @@ if scenario == 'iterator_error' then
     space:rename('tester')
     space:insert({1, 'a'})
     box.snapshot()
-    local output = fio.pathjoin(os.getenv('WASM_TXN_WORKDIR'), 'iterator.txt')
+    local output = fio.pathjoin(workdir, 'iterator.txt')
     local iterator = wasm.load(utils.fixture('index-c'), {stdout = output})
     -- Vinyl opens the cursor without I/O. The first next() reads the page.
     box.error.injection.set('ERRINJ_VY_READ_PAGE', true)
     assert(wasm.join(wasm.run(iterator)))
     box.error.injection.set('ERRINJ_VY_READ_PAGE', false)
-    local file = assert(io.open(output, 'r'))
-    local result = file:read('*a')
-    file:close()
-    assert(result:find('vinyl page read', 1, true), 'expected iterator read error, got ' .. result)
+    local result = utils.read_file(output)
+    assert(
+        result:find('vinyl page read', 1, true),
+        'expected iterator read error, got ' .. result
+    )
 
     -- Cancel while next() is suspended in Vinyl. The queued job must retain
     -- the iterator after the guest's resource table has been destroyed.
-    local function stats() return space.index.primary:stat().disk.iterator end
+    local function stats()
+        return space.index.primary:stat().disk.iterator
+    end
     local function wait_until(condition)
         local deadline = fiber.clock() + 10
         while not condition() do
-            assert(fiber.clock() < deadline, 'timed out waiting for Vinyl iterator')
+            assert(
+                fiber.clock() < deadline, 'timed out waiting for Vinyl iterator'
+            )
             fiber.sleep(0.001)
         end
     end
@@ -106,20 +129,29 @@ if scenario == 'iterator_error' then
     box.error.injection.set('ERRINJ_VY_READ_PAGE_DELAY', true)
     local ok, err = pcall(function()
         local p = wasm.pipe.spawn(iterator)
-        wait_until(function() return stats().lookup > before.lookup end)
+        wait_until(function()
+            return stats().lookup > before.lookup
+        end)
         assert(p:cancel())
         local joined, reason = pcall(p.join, p, {timeout_ms = 5000})
-        assert(not joined and tostring(reason):match('canceled'), tostring(reason))
+        assert(
+            not joined and tostring(reason):match('canceled'), tostring(reason)
+        )
     end)
     box.error.injection.set('ERRINJ_VY_READ_PAGE_DELAY', false)
     assert(ok, err)
-    wait_until(function() return stats().get.rows > before.get.rows end)
+    wait_until(function()
+        return stats().get.rows > before.get.rows
+    end)
 elseif scenario == 'space_lookup_conflict' then
     local p = start()
     command(p, 'BEGIN', 'begin')
     command(p, 'SPACE_LOOKUP', 'space-found')
     command(p, 'INSERT 1', 'insert')
-    space:create_index('secondary', {parts = {1, 'unsigned'}, unique = false})
+    space:create_index(
+        'secondary',
+        {parts = {1, 'unsigned'}, unique = false}
+    )
     command(p, 'SPACE_LOOKUP', 'error:SPACE_LOOKUP:97')
     command(p, 'ROLLBACK', 'rollback')
     finish(p)
@@ -130,21 +162,24 @@ elseif scenario == 'semantics' then
     local id = command(p, 'ID')
     assert(id:match('^id=%d+\n$'))
     command(p, 'INSERT 1', 'insert')
-    assert(space:get{1} == nil, 'uncommitted tuple became visible')
+    assert(space:get {1} == nil, 'uncommitted tuple became visible')
     command(p, 'BEGIN', 'error:BEGIN')
-    assert(command(p, 'ID') == id, 'duplicate begin discarded the original transaction')
+    assert(
+        command(p, 'ID') == id,
+        'duplicate begin discarded the original transaction'
+    )
     command(p, 'COMMIT', 'commit')
-    assert(space:get{1}, 'commit lost the tuple')
+    assert(space:get {1}, 'commit lost the tuple')
     if engine == 'vinyl' then
         -- Exercise a vinyl dump before subsequent reads and uniqueness checks.
         box.snapshot()
-        assert(space:get{1}, 'vinyl snapshot lost the committed tuple')
+        assert(space:get {1}, 'vinyl snapshot lost the committed tuple')
     end
 
     command(p, 'BEGIN', 'begin')
     command(p, 'INSERT 2', 'insert')
     command(p, 'ROLLBACK', 'rollback')
-    assert(space:get{2} == nil, 'rollback kept the tuple')
+    assert(space:get {2} == nil, 'rollback kept the tuple')
 
     -- A conflicting statement must fail without moving subsequent statements
     -- outside the transaction.
@@ -152,7 +187,7 @@ elseif scenario == 'semantics' then
     command(p, 'INSERT 1', 'error:INSERT')
     command(p, 'INSERT 3', 'insert')
     command(p, 'ROLLBACK', 'rollback')
-    assert(space:get{3} == nil)
+    assert(space:get {3} == nil)
     finish(p)
     wait_cleanup()
 
@@ -164,17 +199,23 @@ elseif scenario == 'semantics' then
         if ending == 'trap' then
             p:write('TRAP\n', {timeout_ms = 5000})
             p:close_stdin()
-            local ok, err = pcall(function() p:join({timeout_ms = 10000}) end)
-            assert(not ok and not tostring(err):match('canceled'),
-                   'guest trap was misclassified: ' .. tostring(err))
+            local ok, err = pcall(function()
+                p:join({timeout_ms = 10000})
+            end)
+            assert(
+                not ok and not tostring(err):match('canceled'),
+                'guest trap was misclassified: ' .. tostring(err)
+            )
         elseif ending == 'cancel' then
             assert(p:cancel())
-            pcall(function() p:join({timeout_ms = 10000}) end)
+            pcall(function()
+                p:join({timeout_ms = 10000})
+            end)
         else
             finish(p)
         end
         wait_cleanup()
-        assert(space:get{i + 3} == nil, ending .. ' kept uncommitted data')
+        assert(space:get {i + 3} == nil, ending .. ' kept uncommitted data')
     end
 elseif scenario == 'cancel_isolated' then
     -- First check independent guests with no Tarantool transaction.
@@ -187,9 +228,13 @@ elseif scenario == 'cancel_isolated' then
     assert(response(b, 5000) == 'busy\n')
     local started = fiber.clock()
     assert(a:cancel())
-    local ok, err = pcall(function() a:join({timeout_ms = 5000}) end)
+    local ok, err = pcall(function()
+        a:join({timeout_ms = 5000})
+    end)
     assert(not ok and tostring(err):match('canceled'), tostring(err))
-    assert(fiber.clock() - started < 5, 'CPU-bound cancellation missed deadline')
+    assert(
+        fiber.clock() - started < 5, 'CPU-bound cancellation missed deadline'
+    )
     assert(response(b, 5000) == 'done\n', 'B was interrupted by A cancellation')
     assert(a:close({timeout_ms = 1000}))
     finish(b)
@@ -206,13 +251,19 @@ elseif scenario == 'cancel_isolated' then
     fiber.sleep(0.05) -- Let the worker enter the CPU loop.
     b:write('BUSY\n', {timeout_ms = 5000})
     assert(response(b, 5000) == 'busy\n')
-    local started = fiber.clock()
+    started = fiber.clock()
     assert(a:cancel())
     assert(a:cancel())
-    local ok, err = pcall(function() a:join({timeout_ms = 5000}) end)
+    ok, err = pcall(function()
+        a:join({timeout_ms = 5000})
+    end)
     assert(not ok and tostring(err):match('canceled'), tostring(err))
-    assert(fiber.clock() - started < 5, 'CPU-bound cancellation missed deadline')
-    ok, err = pcall(function() a:join({timeout_ms = 1000}) end)
+    assert(
+        fiber.clock() - started < 5, 'CPU-bound cancellation missed deadline'
+    )
+    ok, err = pcall(function()
+        a:join({timeout_ms = 1000})
+    end)
     assert(not ok and tostring(err):match('canceled'), tostring(err))
     assert(a:close({timeout_ms = 1000}))
     assert(a:close({timeout_ms = 1000}))
@@ -220,19 +271,23 @@ elseif scenario == 'cancel_isolated' then
     command(b, 'COMMIT', 'commit')
     finish(b)
     wait_cleanup()
-    assert(space:get{20} == nil, 'A transaction was not rolled back')
-    assert(space:get{21}, 'B transaction did not commit')
+    assert(space:get {20} == nil, 'A transaction was not rolled back')
+    assert(space:get {21}, 'B transaction did not commit')
 elseif scenario == 'cancel_streams' then
     local a = start()
     assert(a:cancel()) -- Guest is blocked reading stdin.
-    local ok, err = pcall(function() a:join({timeout_ms = 5000}) end)
+    local ok, err = pcall(function()
+        a:join({timeout_ms = 5000})
+    end)
     assert(not ok and tostring(err):match('canceled'), tostring(err))
     assert(a:close({timeout_ms = 1000}))
     a = start()
     a:write('SPAM\n', {timeout_ms = 5000})
     fiber.sleep(0.1) -- Fill stdout without draining it.
     assert(a:cancel())
-    ok, err = pcall(function() a:join({timeout_ms = 5000}) end)
+    ok, err = pcall(function()
+        a:join({timeout_ms = 5000})
+    end)
     assert(not ok and tostring(err):match('canceled'), tostring(err))
     assert(a:close({timeout_ms = 1000}))
     -- Hold a real Tarantool host call in an on_replace trigger. The parent
@@ -249,20 +304,26 @@ elseif scenario == 'cancel_streams' then
     a:write('INSERT 30\n', {timeout_ms = 5000})
     assert(entered:get(5), 'guest did not enter the host call')
     assert(a:cancel())
-    ok, err = pcall(function() a:join({timeout_ms = 5000}) end)
+    ok, err = pcall(function()
+        a:join({timeout_ms = 5000})
+    end)
     assert(release:put(true, 5))
     assert(not ok and tostring(err):match('canceled'), tostring(err))
     assert(a:close({timeout_ms = 1000}))
     space:on_replace(nil, trigger)
     wait_cleanup()
-    assert(space:get{30} == nil, 'host-call cancellation did not roll back')
+    assert(space:get {30} == nil, 'host-call cancellation did not roll back')
 elseif scenario == 'cancel_race' then
     local a = start()
     a:write('FINISH\n', {timeout_ms = 5000})
     assert(a:cancel())
-    local ok, err = pcall(function() a:join({timeout_ms = 5000}) end)
+    local ok, err = pcall(function()
+        a:join({timeout_ms = 5000})
+    end)
     assert(ok or tostring(err):match('canceled'), tostring(err))
-    local again, again_err = pcall(function() a:join({timeout_ms = 1000}) end)
+    local again, again_err = pcall(function()
+        a:join({timeout_ms = 1000})
+    end)
     assert(again == ok, 'join outcome changed after completion')
     if not ok then
         assert(tostring(again_err):match('canceled'), tostring(again_err))
@@ -286,26 +347,27 @@ elseif scenario == 'shutdown_cpu' then
     fiber.sleep(0.05) -- Let the worker enter the CPU loop.
     check_shutdown = function()
         wait_cleanup()
-        assert(space:get{22} == nil, 'shutdown kept CPU-loop transaction')
+        assert(space:get {22} == nil, 'shutdown kept CPU-loop transaction')
         print('ok')
         io.stdout:flush()
     end
     os.exit(0)
 elseif scenario == 'run' then
-    local input = fio.pathjoin(os.getenv('WASM_TXN_WORKDIR'), 'input')
-    local output = fio.pathjoin(os.getenv('WASM_TXN_WORKDIR'), 'output')
+    local input = fio.pathjoin(workdir, 'input')
+    local output = fio.pathjoin(workdir, 'output')
     local file = assert(io.open(input, 'w'))
     file:write('BEGIN\nINSERT 1\nCOMMIT\nBEGIN\nINSERT 2\nROLLBACK\n')
     file:close()
     local run_module = wasm.load(component, {stdin = input, stdout = output})
     assert(wasm.join(wasm.run(run_module)))
     wait_cleanup()
-    file = assert(io.open(output, 'r'))
-    local result = file:read('*a')
-    file:close()
-    assert(result == 'ready\nbegin\ninsert\ncommit\nbegin\ninsert\nrollback\n', result)
-    assert(space:get{1}, 'wasm.run commit lost the tuple')
-    assert(space:get{2} == nil, 'wasm.run rollback kept the tuple')
+    local result = utils.read_file(output)
+    assert(
+        result == 'ready\nbegin\ninsert\ncommit\nbegin\ninsert\nrollback\n',
+        result
+    )
+    assert(space:get {1}, 'wasm.run commit lost the tuple')
+    assert(space:get {2} == nil, 'wasm.run rollback kept the tuple')
 elseif scenario == 'pool' then
     -- Occupy more transaction owners than the default four eio workers.
     -- fio also needs eio and must remain available while all owners are idle.
@@ -318,8 +380,13 @@ elseif scenario == 'pool' then
     end
     local ch = fiber.channel(1)
     fiber.create(function()
-        local file = assert(fio.open(fio.pathjoin(os.getenv('WASM_TXN_WORKDIR'), 'probe'),
-                                    {'O_CREAT', 'O_WRONLY'}, tonumber('600', 8)))
+        local file = assert(
+            fio.open(
+                fio.pathjoin(workdir, 'probe'),
+                {'O_CREAT', 'O_WRONLY'},
+                tonumber('600', 8)
+            )
+        )
         file:close()
         ch:put(true)
     end)
@@ -327,7 +394,7 @@ elseif scenario == 'pool' then
     for i, p in ipairs(pipes) do
         command(p, 'COMMIT', 'commit')
         finish(p)
-        assert(space:get{i})
+        assert(space:get {i})
     end
     wait_cleanup()
 elseif scenario == 'shutdown' then
@@ -338,7 +405,7 @@ elseif scenario == 'shutdown' then
         local ok, err = pcall(wasm.load, component)
         assert(not ok and tostring(err):match('WASM runtime is stopp'))
         wait_cleanup()
-        assert(space:get{1} == nil, 'shutdown kept uncommitted data')
+        assert(space:get {1} == nil, 'shutdown kept uncommitted data')
         print('ok')
         io.stdout:flush()
     end
@@ -350,7 +417,7 @@ elseif scenario == 'non_mvcc' then
     command(p, 'INSERT 1', 'insert')
     command(p, 'COMMIT', 'error:COMMIT')
     command(p, 'ID', 'id=None')
-    assert(space:get{1} == nil)
+    assert(space:get {1} == nil)
     -- A failed commit must leave the store usable.
     command(p, 'BEGIN', 'begin')
     command(p, 'ROLLBACK', 'rollback')

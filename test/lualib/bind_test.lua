@@ -1,11 +1,9 @@
 local t = require('luatest')
 local wasm = require('wasm')
 local fiber = require('fiber')
+local utils = require('test.utils')
 
-package.path = './test/?.lua;' .. package.path
-local utils = require('utils')
-
-local g = t.group('bind', {
+local g = t.group(nil, {
     {interpreter = false},
     {interpreter = true},
 })
@@ -46,7 +44,8 @@ g.test_concurrent_calls_keep_request_results = function(cg)
     for worker = 1, workers do
         fiber.new(function()
             for call = 1, calls do
-                local expected = string.format('worker %d call %d', worker, call)
+                local expected =
+                    string.format('worker %d call %d', worker, call)
                 done:put({expected, pcall(echo, expected)})
             end
         end)

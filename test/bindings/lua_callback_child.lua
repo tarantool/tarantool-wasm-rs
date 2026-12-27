@@ -1,6 +1,6 @@
 local clock = require('clock')
 local fiber = require('fiber')
-local utils = require('utils')
+local utils = require('test.utils')
 local wasm = require('wasm')
 
 local case, workdir = arg[1], arg[2]
@@ -23,7 +23,9 @@ end
 local function bind_pair()
     local module = wasm.load(utils.fixture('callback-python'))
     local first, second = wasm.bind(module), wasm.bind(module)
-    wasm.register_callback('warmup', function() return true end)
+    wasm.register_callback('warmup', function()
+        return true
+    end)
     for _, bound in ipairs({first, second}) do
         local result = bound.invoke('warmup', utils.enc({}))
         assert(result[1], result[2])
@@ -34,7 +36,10 @@ end
 
 local function overlap()
     local module, first, second = bind_pair()
-    local echo = wasm.load(utils.fixture('command-c'), {inherit_env = false, env = {PIPE_ECHO = '1'}})
+    local echo = wasm.load(
+        utils.fixture('command-c'),
+        {inherit_env = false, env = {PIPE_ECHO = '1'}}
+    )
     local pipe = wasm.pipe.spawn(echo)
     local entered = fiber.channel(2)
     local release = {fiber.channel(1), fiber.channel(1)}
@@ -46,7 +51,8 @@ local function overlap()
 
     local a = invoke_async(first, 'overlap-handler', {id = 1, value = 'first'})
     assert(entered:get(5) == 1, 'first callback did not start')
-    local b = invoke_async(second, 'overlap-handler', {id = 2, value = 'second'})
+    local b =
+        invoke_async(second, 'overlap-handler', {id = 2, value = 'second'})
     assert(entered:get(5) == 2, 'callbacks did not overlap')
 
     -- Keep another fiber in a native WASM API while the callbacks complete.
@@ -68,7 +74,10 @@ local function overlap()
         assert(result[1], result[2])
         local value = utils.dec(result[2])
         local expected = i == 1 and 'first:reply' or 'second:reply'
-        assert(value.id == i and value.result == expected, 'callback received another result')
+        assert(
+            value.id == i and value.result == expected,
+            'callback received another result'
+        )
     end
     wasm.unregister_callback('overlap-handler')
     assert(wasm.drop(echo))
@@ -86,7 +95,8 @@ local function timeout()
         assert(release_short:get(5), 'short callback was not released')
         started_work = true
         local deadline = clock.monotonic() + 0.7
-        while clock.monotonic() < deadline do end
+        while clock.monotonic() < deadline do
+        end
         finished_work = true
         return true
     end, {timeout_ms = 500})
@@ -104,11 +114,19 @@ local function timeout()
     local timed_out = reply(short)
     assert(release_peer:put(true, 5))
     local peer_result = reply(peer)
-    assert(timed_out[1] == false and tostring(timed_out[2]):find('timed out', 1, true),
-        'expected a timeout after a fiber yield, got ' .. tostring(timed_out[2]))
-    assert(started_work and not finished_work, 'deadline did not interrupt Lua work')
-    assert(peer_result[1] and utils.dec(peer_result[2]) == 'peer result',
-        'the peer callback was affected by the timeout')
+    assert(
+        timed_out[1] == false
+            and tostring(timed_out[2]):find('timed out', 1, true),
+        'expected a timeout after a fiber yield, got ' .. tostring(timed_out[2])
+    )
+    assert(
+        started_work and not finished_work,
+        'deadline did not interrupt Lua work'
+    )
+    assert(
+        peer_result[1] and utils.dec(peer_result[2]) == 'peer result',
+        'the peer callback was affected by the timeout'
+    )
     wasm.unregister_callback('short-handler')
     wasm.unregister_callback('peer-handler')
     assert(wasm.drop(module))
@@ -133,18 +151,29 @@ local function cancel()
     assert(entered:get(5), 'guest did not enter callback')
     assert(pipe:cancel())
     local ok, err = pcall(pipe.join, pipe, {timeout_ms = 5000})
-    assert(ok == false and tostring(err):find('canceled', 1, true),
-        'guest did not cancel while the Lua callback was pending: ' .. tostring(err))
+    assert(
+        ok == false and tostring(err):find('canceled', 1, true),
+        'guest did not cancel while the Lua callback was pending: '
+            .. tostring(err)
+    )
     assert(release:put(true, 5))
     local deadline = clock.monotonic() + 5
-    while wasm.stats().lua_callback.count <= completed and clock.monotonic() < deadline do
+    while
+        wasm.stats().lua_callback.count <= completed
+        and clock.monotonic() < deadline
+    do
         fiber.sleep(0.01)
     end
-    assert(wasm.stats().lua_callback.count > completed, 'canceled callback did not finish')
+    assert(
+        wasm.stats().lua_callback.count > completed,
+        'canceled callback did not finish'
+    )
     assert(not resumed, 'canceled callback resumed its Lua coroutine')
     assert(pipe:close({timeout_ms = 5000}))
 
-    wasm.register_callback('command-handler', function(request) return request[1] == 1 end)
+    wasm.register_callback('command-handler', function(request)
+        return request[1] == 1
+    end)
     assert(wasm.join(wasm.run(module)))
     wasm.unregister_callback('command-handler')
     assert(wasm.drop(module))
@@ -165,19 +194,31 @@ local function transaction()
         assert(box.is_in_txn(), 'callback ran outside the guest transaction')
         space:insert({request[1]})
         fiber.yield()
-        assert(box.is_in_txn() and space:get({request[1]}), 'callback lost its transaction after yielding')
+        assert(
+            box.is_in_txn() and space:get({request[1]}),
+            'callback lost its transaction after yielding'
+        )
         ran = true
         return true
     end)
 
-    local module = wasm.load(utils.fixture('callback-c'), {args = {'transaction'}})
+    local module =
+        wasm.load(utils.fixture('callback-c'), {args = {'transaction'}})
     assert(wasm.join(wasm.run(module)))
     assert(ran, 'transaction callback was not executed')
-    assert(space:get({1}) == nil, 'guest rollback did not undo the callback write')
+    assert(
+        space:get({1}) == nil,
+        'guest rollback did not undo the callback write'
+    )
     wasm.unregister_callback('command-handler')
     assert(wasm.drop(module))
 end
 
-local cases = {overlap = overlap, timeout = timeout, cancel = cancel, transaction = transaction}
+local cases = {
+    overlap = overlap,
+    timeout = timeout,
+    cancel = cancel,
+    transaction = transaction,
+}
 assert(cases[case], 'unknown test case')()
 os.exit()

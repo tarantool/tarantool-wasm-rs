@@ -3,61 +3,48 @@ local wasm = require('wasm')
 local fio = require('fio')
 local msgpack = require('msgpack')
 local socket = require('socket')
-
-package.path = "./test/?.lua;" .. package.path
-local utils = require('utils')
+local utils = require('test.utils')
 
 local enc = utils.enc
 
-local test_group = "bindings_session_test"
-
-local g = t.group(test_group)
+local g = t.group()
 
 g.before_all(function(cg)
     cg.m = wasm.load(utils.fixture('session-c'))
 
-    box.cfg{}
-    if box.cfg.listen == nil then
-        box.cfg{listen = fio.pathjoin(fio.cwd(), test_group .. '.sock')}
-    end
+    utils.configure_box()
+    cg.listen = box.cfg.listen
+    box.cfg{listen = fio.pathjoin(fio.tempdir(), 'session.sock')}
 end)
 
-g.after_all(function()
-    utils.cleanup_logs(fio.cwd())
+g.after_all(function(cg)
+    box.cfg{listen = cg.listen or box.NULL}
+    wasm.drop(cg.m)
 end)
 
--- current
 g.test_current = function(cg)
-    local res = wasm.call(cg.m, "t-current")
+    local res = wasm.call(cg.m, 't-current')
     t.assert_equals(res.id, box.session.id())
 end
 
--- broadcast
 g.test_broadcast = function(cg)
-    local called = false
-    local received_value
+    local received
+    local watcher = box.watch('foo', function(key, value)
+        received = {key, value}
+    end)
 
-    local function my_callback(value, d)
-        called = true
-        received_value = {value, d}
-    end
-
-    box.watch("foo", my_callback)
-
-    local payload = "{a = 42}"
-    local res = wasm.call(cg.m, "t-broadcast", "foo", payload)
+    local payload = '{a = 42}'
+    local res = wasm.call(cg.m, 't-broadcast', 'foo', payload)
 
     t.assert_equals(res, {true})
 
     t.helpers.retrying({timeout = 2, delay = 0.01}, function()
-        t.assert(called)
+        t.assert_equals(received, {'foo', {a = 42}})
     end)
 
-    t.assert(called, true)
-    t.assert_equals(received_value, {"foo", {a = 42}})
+    watcher:unregister()
 end
 
--- iproto-send
 g.test_iproto_send = function(cg)
     local sid
     local function on_connect()
@@ -78,16 +65,13 @@ g.test_iproto_send = function(cg)
     local header = enc(expected_header)
     local body = enc(expected_body)
 
-    local res = wasm.call(
-        cg.m, 't-iproto-send', {id = sid}, header, body
-    )
+    local res = wasm.call(cg.m, 't-iproto-send', {id = sid}, header, body)
     t.assert_equals(res, {true})
 
-    local header_raw = string.char(unpack(header))
-    local body_raw = string.char(unpack(body))
-    local packet = client:read(5 + #header_raw + #body_raw)
+    local size = 5 + #header + #body
+    local packet = client:read(size)
     client:close()
-    t.assert_equals(#packet, 5 + #header_raw + #body_raw)
+    t.assert_equals(#packet, size)
 
     local packet_len, next_offset = msgpack.decode(packet)
     t.assert_equals(#packet - next_offset + 1, packet_len)
