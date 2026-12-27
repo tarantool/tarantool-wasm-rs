@@ -34,6 +34,11 @@ When generating guest bindings from the repository's `wit/` directory,
 select the `adder` world explicitly. The package now also contains
 `host-bindings`.
 
+### New features
+
+Components can import `wasi:clocks/timezone`. Guests see UTC regardless
+of the server's local time zone.
+
 ### Fixes
 
 `wasm.load` now reports errors when Wasmtime fails to register host

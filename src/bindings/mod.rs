@@ -60,6 +60,7 @@ mod msgpack;
 mod say;
 mod sequence;
 mod session;
+mod timezone;
 mod tuple;
 mod tuple_format;
 mod txn;
