@@ -65,6 +65,11 @@ interface index {
     @since(version = 0.2.0)
     get: func(index: index, key: msgpack-value) -> result<option<box-tuple>, box-error>;
 
+    /// Gets a complete MessagePack tuple by full key from a unique index.
+    /// Returns `none` on a miss. No tuple handle is created for the guest.
+    @since(version = 0.2.0)
+    get-bytes: func(index: index, key: msgpack-value) -> result<option<msgpack-value>, box-error>;
+
     /// Finds the minimal tuple matching the given key.
     ///
     /// ### Parameters
@@ -137,6 +142,13 @@ interface index {
         /// `tarantool:tarantool/box-tuple` interface.
         @since(version = 0.2.0)
         next: func() -> result<option<box-tuple>, box-error>;
+
+        /// Advance the iterator and return up to `max` consecutive tuples as
+        /// their complete MessagePack byte images, in one host call. An empty
+        /// list means the iterator is exhausted. No tuple handles are returned,
+        /// so the caller has nothing to release.
+        @since(version = 0.2.0)
+        next-batch: func(max: u32) -> result<list<msgpack-value>, box-error>;
     }
 }
 

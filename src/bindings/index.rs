@@ -1,9 +1,10 @@
-use crate::bindings::error::map_tarantool_error;
+use crate::bindings::error::{handle_tarantool_error, map_tarantool_error};
 use crate::bindings::helpers::{debug_assert_tx_thread, unknown_error, validate_array};
 use crate::bindings::tarantool::tarantool::index;
 use crate::bindings::tarantool::tarantool::types::{BoxError, BoxTuple, Index, IteratorType};
 use crate::bindings::types::convert_iterator_type;
 use crate::bindings::IndexIteratorImpl;
+use crate::ffi;
 use crate::runtime::tarantool_wasm::SyncWasmStates;
 use crate::runtime::tx::run_on_tx_detached;
 
@@ -24,6 +25,19 @@ fn tuple_into_ptr(tuple: TarantoolTuple) -> u64 {
 
 fn optional_tuple_ptr(tuple: Option<TarantoolTuple>) -> Option<u64> {
     tuple.map(tuple_into_ptr)
+}
+
+fn copy_tuple_bytes(tuple: &TarantoolTuple) -> Result<Vec<u8>, BoxError> {
+    debug_assert_tx_thread();
+    let ptr = tuple.as_ptr() as *mut _;
+    let size = unsafe { ffi::tuple::box_tuple_bsize(ptr) };
+    let mut bytes = Vec::with_capacity(size);
+    let actual = unsafe { ffi::tuple::box_tuple_to_buf(ptr, bytes.as_mut_ptr() as _, size) };
+    if actual < 0 {
+        return Err(handle_tarantool_error());
+    }
+    unsafe { bytes.set_len(actual as usize) };
+    Ok(bytes)
 }
 
 impl index::Host for SyncWasmStates {
@@ -79,6 +93,18 @@ impl index::Host for SyncWasmStates {
             })
             .await?;
         ptr.map(|ptr| self.register_tuple(ptr)).transpose()
+    }
+
+    async fn get_bytes(&mut self, index: Index, key: Vec<u8>) -> Result<Option<Vec<u8>>, BoxError> {
+        validate_array(&key)?;
+        self.executor()
+            .execute(move || {
+                debug_assert_tx_thread();
+                let key = unsafe { TarantoolTuple::from_slice(&key) };
+                let tuple = native_index(index).get(&key).map_err(map_tarantool_error)?;
+                tuple.as_ref().map(copy_tuple_bytes).transpose()
+            })
+            .await
     }
 
     async fn min(&mut self, index: Index, key: Vec<u8>) -> Result<Option<BoxTuple>, BoxError> {
@@ -226,6 +252,41 @@ impl index::HostIterator for SyncWasmStates {
             })
             .await?;
         ptr.map(|ptr| self.register_tuple(ptr)).transpose()
+    }
+
+    async fn next_batch(
+        &mut self,
+        self_: Resource<index::Iterator>,
+        max: u32,
+    ) -> Result<Vec<Vec<u8>>, BoxError> {
+        let iter_ptr = {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let iter = guard
+                .table
+                .get_mut(&self_)
+                .map_err(|err| unknown_error(format!("resource error: {err}")))?;
+            SendPtr(iter as *mut IndexIteratorImpl)
+        };
+        self.executor()
+            .execute(move || {
+                debug_assert_tx_thread();
+                // SAFETY: Wasmtime serializes host resource calls and the
+                // resource table cannot be mutated while this call is pending.
+                let iter = unsafe { &mut *iter_ptr.get() };
+                let inner = iter.inner.as_mut().expect("live iterator has an inner value");
+                let mut out = Vec::with_capacity(max as usize);
+                for _ in 0..max {
+                    match inner.next() {
+                        Some(tuple) => out.push(copy_tuple_bytes(&tuple)?),
+                        None => break,
+                    }
+                }
+                Ok(out)
+            })
+            .await
     }
 
     async fn drop(&mut self, self_: Resource<index::Iterator>) -> Result<(), wasmtime::Error> {
