@@ -23,5 +23,5 @@ guests/python/build/
 guests/python/**/wit/deps/
 !guests/python/**/*.wasm
 
-# Rust SDK WIT dependencies are prepared from its locked published contract.
+# Prepared Rust SDK WIT dependencies.
 guests/rust/wit/deps/

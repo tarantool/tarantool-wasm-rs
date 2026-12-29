@@ -31,7 +31,7 @@ for fixture in stdlib_smoke tarantool https_smoke ssl_conformance; do
             output=tarantool.wasm
             cp "$stage/site-packages/twr_python_sdk/wit/lua-callback.wit" "$wit/"
             cp "$sdk_root/wkg.toml" "$sdk_root/wkg.lock" "$app/"
-            (cd "$app" && "${WKG:-wkg}" wit fetch --type wasm)
+            "$python" "$sdk_root/../../scripts/prepare_wit.py" "$app"
             "$python" "$sdk_root/scripts/prepare-wit.py" "$wit" "$app/resolved-wit" "$world"
             wit="$app/resolved-wit"
             ;;

@@ -36,7 +36,7 @@ jobs:
         shell: bash
         run: |
           for language in python rust go js csharp; do
-            (cd "guests/$language" && wkg wit fetch --type wasm)
+            just sdk-wit "$language"
           done
       - uses: actions/download-artifact@v4
         with:

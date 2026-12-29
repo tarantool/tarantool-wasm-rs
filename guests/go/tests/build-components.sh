@@ -24,15 +24,18 @@ for task_fixture in base extras probes; do
   cp "$task_installed/wit/runtime/host.wit" runtime-wit/host.wit
   printf '[overrides]\n"docs:adder" = { path = "runtime-wit" }\n' > wkg.toml
  fi
- wkg fetch --type wasm
+ python3 "$task_repo_root/scripts/prepare_wit.py" .
  if [[ "$task_fixture" == probes ]]; then
   # Capability audit only: asyncify remains necessary for net/http's internal goroutines.
   bash "$task_repo_root/guests/tests/build-component.sh" go
  else
   bash "$task_repo_root/guests/tests/build-component.sh" go -scheduler=none -panic-unwind=explicit
  fi
- cp sdk.wasm "$task_template/"
- cp wkg.lock go.sum "$task_template/"
+ cp sdk.wasm go.sum "$task_template/"
+ # Keep the published locks when testing with a local Tarantool contract.
+ if [[ "${TWR_WIT_SOURCE:-}" == registry || "$task_fixture" == probes ]]; then
+  cp wkg.lock "$task_template/"
+ fi
  wasm-tools component wit sdk.wasm > "$task_sdk_root/dist/$task_fixture.component.wit"
  if [[ "$task_fixture" == base || "$task_fixture" == probes ]]; then
   go tool wit-bindgen-go generate --versioned --world sdk-test -o internal wit

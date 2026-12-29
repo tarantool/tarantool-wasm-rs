@@ -19,7 +19,9 @@ for task_fixture in base extras; do
             throw new Error("Fixture must import the installed archive: " + resolved);
         }
     '
-    if [[ "$task_fixture" != extras ]]; then wkg fetch --type wasm; fi
+    if [[ "$task_fixture" != extras ]]; then
+        python3 "$task_repo_root/scripts/prepare_wit.py" .
+    fi
 done
 for task_fixture in base extras; do
     cd "$task_sdk_root/tests/components/$task_fixture"
