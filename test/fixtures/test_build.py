@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -18,6 +19,9 @@ class FixtureTests(unittest.TestCase):
         self.src = self.root / "test/fixtures"
         shutil.copytree(HERE, self.src)
         shutil.copytree(ROOT / "wit", self.root / "wit")
+        contract = Path("third-party/tarantool-wit/wit")
+        self.tarantool = self.root / contract
+        shutil.copytree(ROOT / contract, self.tarantool)
         shutil.copyfile(ROOT / "wkg.lock", self.root / "wkg.lock")
         self.dist = self.root / "target/test-fixtures/dist"
 
@@ -46,9 +50,30 @@ class FixtureTests(unittest.TestCase):
     def test_wit(self):
         self.build("--check-wit")
         self.assertFalse(list(self.dist.glob("*.wasm")))
+
+    def test_wasi_digest(self):
         lock = self.root / "wkg.lock"
-        lock.write_text(lock.read_text().replace("sha256:", "sha256:bad", 1))
-        self.assertIn("differs from wkg.lock", self.build("--check-wit", "bridge-c", error=True))
+        packages = tomllib.loads(lock.read_text())["packages"]
+        cli = next(p for p in packages if p["name"] == "wasi:cli")
+        lock.write_text(lock.read_text().replace(cli["versions"][0]["digest"], "sha256:bad"))
+        self.assertIn("differs from wkg.lock", self.build("--check-wit", "index-c", error=True))
+
+    def test_stale_tarantool(self):
+        source = self.tarantool / "index.wit"
+        source.write_text(source.read_text() + "\n// changed\n")
+        error = self.build("--check-wit", "bridge-c", error=True)
+        self.assertIn("index.wit differs from", error)
+
+    def test_new_tarantool_file(self):
+        (self.tarantool / "new.wit").write_text("interface added {}\n")
+        error = self.build("--check-wit", "bridge-c", error=True)
+        self.assertIn("run just wit-fetch", error)
+
+    def test_tarantool_version(self):
+        (prepared,) = (self.root / "wit/deps").glob("tarantool-tarantool-*")
+        prepared.rename(prepared.with_name("tarantool-tarantool-0.0.0"))
+        error = self.build("--check-wit", "bridge-c", error=True)
+        self.assertIn("run just wit-fetch", error)
 
     def test_stale_wasi(self):
         path = self.src / "wat/exit-preview2.wat"

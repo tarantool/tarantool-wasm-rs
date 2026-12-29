@@ -13,11 +13,15 @@ csharp_bindgen := "/opt/tarawasm-csharp/packages/bytecodealliance.componentize.d
 
 git_submodule_update_wasi_tls := "git submodule update --init --recursive --jobs 8 third-party/wasi-tls"
 
-all: submodule-wasi-tls patch-wkg-config wit-fetch
+all: wit-fetch
     sh -c 'if [ "${RELEASE:-}" = "1" ]; then just build-release; else just build; fi'
 
 submodule-wasi-tls:
     sh -c "{{ git_submodule_update_wasi_tls }}"
+
+# Keep the developer's branch and uncommitted edits on subsequent builds.
+submodule-tarantool-wit:
+    test -e third-party/tarantool-wit/.git || git submodule update --init third-party/tarantool-wit
 
 install-wkg:
     sh -c "if ! command -v wkg > /dev/null; then cargo install wkg --locked; fi"
@@ -25,10 +29,13 @@ install-wkg:
 patch-wkg-config:
     sh -c "{{ add_registry_patch }}"
 
-wit-fetch:
+wit-setup: submodule-wasi-tls submodule-tarantool-wit
+    test -f "$WKG_CONFIG_FILE" || wkg config --config "$WKG_CONFIG_FILE" --default-registry wasi.dev
+
+wit-fetch: wit-setup
     sh -c "{{ wkg_fetch }}"
 
-wit-build:
+wit-build: wit-setup
     sh -c "{{ wkg_build }}"
 
 build: && (install-module "debug")
