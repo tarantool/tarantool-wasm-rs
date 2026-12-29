@@ -59,6 +59,7 @@ const SDK_METHODS = {
     'random': 'Index.random',
     'get': 'raw.index.get',
     'get-bytes': 'Index.get',
+    'get-many-bytes': 'Index.getMany',
     'min': 'Index.min',
     'max': 'Index.max',
     'count': 'Index.count',
@@ -226,4 +227,4 @@ assert.equal(
         host.slice(host.indexOf('interface zlib')));
 console.log(`${
     expected
-        .length} WIT functions/methods covered (79 database, 2 callback, 4 raw zlib)`);
+        .length} WIT functions/methods covered (80 database, 2 callback, 4 raw zlib)`);

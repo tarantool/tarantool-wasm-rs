@@ -75,6 +75,13 @@ class Index:
         )
         return None if data is None else tuple(_codec.unpack(data))
 
+    def get_many(self, keys):
+        encoded = _codec.keys(keys)
+        if not keys:
+            return []
+        rows = self._bindings.call("index", "get_many_bytes", self._resolve(), encoded)
+        return [None if data is None else tuple(_codec.unpack(data)) for data in rows]
+
     def min(self, key=()):
         return row(
             self._bindings,
@@ -220,6 +227,9 @@ class Space:
 
     def get(self, key):
         return self._primary().get(key)
+
+    def get_many(self, keys):
+        return self._primary().get_many(keys)
 
     def update(self, key, operations):
         return self._primary().update(key, operations)

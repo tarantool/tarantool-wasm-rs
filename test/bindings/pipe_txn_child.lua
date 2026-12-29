@@ -158,6 +158,7 @@ elseif scenario == 'space_lookup_conflict' then
     wait_cleanup()
 elseif scenario == 'semantics' then
     local p = start()
+    local get_many = 'GET_MANY ' .. space.id
     command(p, 'BEGIN', 'begin')
     local id = command(p, 'ID')
     assert(id:match('^id=%d+\n$'))
@@ -178,8 +179,21 @@ elseif scenario == 'semantics' then
 
     command(p, 'BEGIN', 'begin')
     command(p, 'INSERT 2', 'insert')
+    command(p, get_many, '11')
     command(p, 'ROLLBACK', 'rollback')
+    command(p, get_many, '10')
     assert(space:get {2} == nil, 'rollback kept the tuple')
+
+    -- Set credentials on the transaction fiber that performs the reads.
+    local function become_guest()
+        box.session.su('guest')
+    end
+    command(p, 'BEGIN', 'begin')
+    space:on_replace(become_guest)
+    command(p, 'INSERT 2', 'insert')
+    space:on_replace(nil, become_guest)
+    command(p, get_many, 'error:GET_MANY:' .. box.error.ACCESS_DENIED)
+    command(p, 'ROLLBACK', 'rollback')
 
     -- A conflicting statement must fail without moving subsequent statements
     -- outside the transaction.

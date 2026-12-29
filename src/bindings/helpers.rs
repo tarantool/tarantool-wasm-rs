@@ -47,6 +47,13 @@ pub fn illegal_params(message: impl Into<String>) -> BoxError {
     BoxError::new(TarantoolErrorCode::IllegalParams as u32, message)
 }
 
+pub(super) fn batch_limit(message: &str) -> BoxError {
+    BoxError {
+        error_type: "BatchLimitExceeded".into(),
+        ..illegal_params(message)
+    }
+}
+
 pub fn unknown_error(message: impl Into<String>) -> BoxError {
     BoxError::new(TarantoolErrorCode::Unknown as u32, message)
 }
@@ -72,10 +79,14 @@ impl TupleData {
     pub(super) fn on_tx(&self) -> Result<&[u8], BoxError> {
         debug_assert_tx_thread();
         if self.has_extensions {
-            check_extensions(&self.data, validate_extension).map_err(illegal_params)?;
+            validate_extensions(&self.data)?;
         }
         Ok(&self.data)
     }
+}
+
+pub(super) fn validate_extensions(data: &[u8]) -> Result<(), BoxError> {
+    check_extensions(data, validate_extension).map_err(illegal_params)
 }
 
 // Key validation checks the type tag, but native comparators also assume

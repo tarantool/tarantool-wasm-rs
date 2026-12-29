@@ -51,6 +51,11 @@ def indexes():
         users.replace(value)
     primary = users.index[0]
     assert primary.id == 0 and len(primary) == 3 and primary.memory_size > 0
+    bob = (2, "Bob", 20)
+    assert users.get_many([2, 99, 2]) == [bob, None, bob]
+    assert users.index["name"].get_many(["Bob"]) == [bob]
+    error = raises(box.TarantoolError, primary.get_many, [1] * 33)
+    assert error.error_type == "BatchLimitExceeded"
     assert primary.min() == (1, "Alice", 10)
     assert primary.max() == (3, "Eve", 30)
     assert primary.random(123) in users.select()

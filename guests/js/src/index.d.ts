@@ -63,6 +63,7 @@ export class Space {
   replace(value: Value[]): Value[];
   truncate(): void;
   get(key: Value): Value[]|null;
+  getMany(keys: Value[]): (Value[]|null)[];
   update(key: Value, operations: Operations): Value[]|null;
   upsert(value: Value[], operations: Operations): void;
   delete(key: Value): Value[]|null;
@@ -76,6 +77,7 @@ export class Index {
   readonly tupleCount: bigint;
   readonly memorySize: bigint;
   get(key: Value): Value[]|null;
+  getMany(keys: Value[]): (Value[]|null)[];
   min(key?: Value): Value[]|null;
   max(key?: Value): Value[]|null;
   random(seed: number): Value[]|null;

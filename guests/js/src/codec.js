@@ -437,8 +437,17 @@ export function arrayBytes(value) {
   }
   return pack(value);
 }
+function keyParts(value) {
+  return Array.isArray(value) ? value : [value];
+}
 export function keyBytes(value) {
-  return pack(Array.isArray(value) ? value : [value]);
+  return pack(keyParts(value));
+}
+export function keysBytes(keys) {
+  if (!Array.isArray(keys)) {
+    throw new TypeError('keys require an array');
+  }
+  return pack(keys.map(keyParts));
 }
 export function operationsBytes(value, tupleApi = false) {
   if (!Array.isArray(value)) {

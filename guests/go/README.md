@@ -219,7 +219,7 @@ registers callbacks. An open handle resolves the name dynamically on each call.
 records, enums and canonical ABI `cm.List`, `cm.Option`, `cm.Result` values without
 argument conversion. Record handles returned by raw APIs must be released with
 the corresponding WIT release; raw iterators/callbacks use `ResourceDrop`.
-`index.GetBytes` returns MessagePack bytes without a tuple handle.
+`index.GetBytes` and `index.GetManyBytes` return MessagePack bytes without tuple handles.
 `raw/docs/adder/zlib` exposes only `Compress`, `Decompress`, `Crc32`, `Adler32`.
 For native unit tests, inject `bindings.Caller` into `New` or use
 `luacallback.OpenWithBindings`. Native raw host calls panic because no host exists.

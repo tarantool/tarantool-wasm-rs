@@ -24,10 +24,24 @@ def array(value):
     return pack(value)
 
 
+def _key_array(value):
+    return isinstance(value, (tuple, list)) and not isinstance(
+        value, (ExtType, Timestamp)
+    )
+
+
+def _key_parts(value):
+    return value if _key_array(value) else (value,)
+
+
 def key(value):
-    if isinstance(value, (ExtType, Timestamp)):
-        return array((value,))
-    return array(value if isinstance(value, (tuple, list)) else (value,))
+    return pack(_key_parts(value))
+
+
+def keys(values):
+    if not _key_array(values):
+        raise TypeError("keys must be a tuple or list")
+    return pack([_key_parts(value) for value in values])
 
 
 def operations(value, *, tuple_api=False):

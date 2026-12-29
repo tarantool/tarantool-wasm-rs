@@ -65,6 +65,8 @@ export namespace index {
       |undefined;
   export function getBytes(index: T.Index, key: T.MsgpackValue): T.MsgpackValue
       |undefined;
+  export function getManyBytes(index: T.Index, keys: T.MsgpackValue):
+      (T.MsgpackValue|undefined)[];
   export function min(index: T.Index, key: T.MsgpackValue): T.BoxTuple
       |undefined;
   export function max(index: T.Index, key: T.MsgpackValue): T.BoxTuple

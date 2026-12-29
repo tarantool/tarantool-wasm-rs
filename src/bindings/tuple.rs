@@ -1,7 +1,8 @@
 use crate::bindings::error::handle_tarantool_error;
 use crate::bindings::handles::{NativeTupleFormat, OwnedTuple};
 use crate::bindings::helpers::{
-    debug_assert_tx_thread, illegal_params, state_lock_poisoned, unknown_error, validate_array,
+    batch_limit, debug_assert_tx_thread, illegal_params, state_lock_poisoned, unknown_error,
+    validate_array,
 };
 use crate::bindings::tarantool::tarantool::box_tuple;
 use crate::bindings::tarantool::tarantool::types::{
@@ -20,9 +21,13 @@ use wasmtime::component::Resource;
 /// Call on TX with a live tuple reference held until the copy completes.
 pub(super) unsafe fn copy_tuple_bytes(
     ptr: *mut ffi::types::BoxTupleT,
+    max_size: usize,
 ) -> Result<Vec<u8>, BoxError> {
     debug_assert_tx_thread();
     let size = unsafe { ffi::tuple::box_tuple_bsize(ptr) };
+    if size > max_size {
+        return Err(batch_limit("Batch result exceeds 1 MiB"));
+    }
     let mut buf = Vec::with_capacity(size);
     let actual_size = unsafe { ffi::tuple::box_tuple_to_buf(ptr, buf.as_mut_ptr() as _, size) };
     if actual_size < 0 {
@@ -124,7 +129,7 @@ impl box_tuple::Host for SyncWasmStates {
     async fn to_bytes(&mut self, t: BoxTuple) -> Result<Vec<u8>, BoxError> {
         let ptr = self.tuple_ptr(t)?;
         self.executor()
-            .execute(move || unsafe { copy_tuple_bytes(ptr as *mut _) })
+            .execute(move || unsafe { copy_tuple_bytes(ptr as *mut _, usize::MAX) })
             .await
     }
 

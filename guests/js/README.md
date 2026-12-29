@@ -44,6 +44,13 @@ operation, so a saved wrapper follows schema changes. CRUD returns decoded tuple
 arrays; a lookup that finds no row returns `null`. Update operation field numbers
 and tuple field access use zero-based JavaScript indexes.
 
+`users.getMany([2, 99, 2])` reads each key in order, including duplicates,
+and returns `null` for each miss. Use `index.getMany([[1, 'a'], [2, 'b']])`
+for compound keys. The entire call fails on error. The host accepts up to
+32 keys, 64 KiB of encoded input and 1 MiB of tuple data, counting duplicates.
+Reads follow the current transaction's isolation rules. The batch itself
+provides no snapshot guarantee.
+
 ## WIT and tarawasm
 
 Create `wit/world.wit` with your exports. WIT cannot express arbitrary JavaScript
