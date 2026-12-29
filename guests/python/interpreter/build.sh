@@ -16,7 +16,7 @@ cp "$build_dir/site-packages/twr_python_sdk/wit/ssl-bio.wit" "$build_dir/wit/"
 cp "$build_dir/site-packages/twr_python_sdk/wit/lua-callback.wit" "$build_dir/wit/"
 sed "s#../../../third-party/#$sdk_dir/../../third-party/#" \
     "$script_dir/wkg.toml" > "$build_dir/wkg.toml"
-(cd "$build_dir" && "${WKG:-wkg}" wit fetch --type wasm)
+"$python" "$sdk_dir/../../scripts/prepare_wit.py" "$build_dir"
 "$python" "$sdk_dir/scripts/prepare-wit.py" "$build_dir/wit" "$build_dir/resolved-wit" adder
 PYTHONPATH="$build_dir/site-packages" "$python" -c 'from componentize_py import script; raise SystemExit(script())' \
     -q -d "$build_dir/resolved-wit" -w adder --features tls componentize \

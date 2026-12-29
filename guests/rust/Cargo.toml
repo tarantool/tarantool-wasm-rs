@@ -6,7 +6,10 @@ rust-version = "1.96.0"
 license = "BSD-2-Clause"
 description = "Minimal Rust guest SDK for Tarantool WebAssembly components"
 repository = "https://github.com/tarantool/tarantool-wasm-rs"
-include = ["src/**", "wit/sdk.wit", "wit/deps/*.wasm", "wkg.lock", "README.md"]
+include = [
+    "src/**", "wit/sdk.wit", "wit/deps/*.wasm", "wit/deps/tarantool-tarantool-*/*.wit",
+    "wkg.lock", "README.md",
+]
 
 [workspace]
 

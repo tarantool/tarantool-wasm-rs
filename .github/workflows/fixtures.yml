@@ -41,6 +41,7 @@ jobs:
       - name: Install and test fixture builder
         run: |
           python3 -m pip install -r test/fixtures/requirements.txt
+          python3 scripts/test_prepare_wit.py
           python3 -m unittest discover -s test/fixtures -p 'test_*.py'
       - name: Check WIT and build Lua test components
         run: python3 test/fixtures/build.py "$FIXTURE_GROUP"
