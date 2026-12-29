@@ -97,6 +97,10 @@ export function fakeBindings() {
       get: (_, key) => data.has(unpack(key)[0]) ?
           owned(data.get(unpack(key)[0])) :
           undefined,
+      getBytes: (_, key) => {
+        const row = data.get(unpack(key)[0]);
+        return row === undefined ? undefined : pack(row);
+      },
       min: () => data.size ? owned([...data.values()][0]) : undefined,
       max: () => data.size ? owned([...data.values()].at(-1)) : undefined,
       random: () => data.size ? owned([...data.values()][0]) : undefined,

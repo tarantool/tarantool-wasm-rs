@@ -70,10 +70,10 @@ class Index:
         return self._bindings.record("Index", unsigned(self._index), space.id)
 
     def get(self, key):
-        return row(
-            self._bindings,
-            self._bindings.call("index", "get", self._resolve(), _codec.key(key)),
+        data = self._bindings.call(
+            "index", "get_bytes", self._resolve(), _codec.key(key)
         )
+        return None if data is None else tuple(_codec.unpack(data))
 
     def min(self, key=()):
         return row(

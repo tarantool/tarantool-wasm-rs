@@ -4,6 +4,10 @@
 
 ### Compatibility
 
+The runtime and SDKs now use `tarantool:tarantool@0.4.0`. Components that
+import version 0.3.0 of these interfaces no longer load. Update their WIT
+imports and rebuild them with the matching SDK.
+
 `wasm.load` yields even on cache hits. Load components before starting a
 transaction that cannot survive a yield. On macOS, `wasm.load` now
 rejects component file paths ending in `/` or `/.`.
@@ -36,6 +40,9 @@ select the `adder` world explicitly. The package now also contains
 through `wasi:cli/command`.
 
 ### New features
+
+`index.get-bytes` reads and copies a tuple in one TX job. The Python and
+JavaScript SDKs use it for `get`.
 
 `wasm.compose(components[, opts])` links independently built Wasm
 components by WIT interface and returns a module exposing the exports

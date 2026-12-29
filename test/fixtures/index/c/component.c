@@ -51,6 +51,23 @@ bool exports_index_t_get(index_index_t *index,
     return tuple_to_msgpack(&tuple, ret, err);
 }
 
+bool exports_index_t_get_bytes(index_index_t *index,
+                               index_msgpack_value_t *key,
+                               index_option_msgpack_value_t *ret,
+                               index_box_error_t *err) {
+    tarantool_tarantool_index_option_msgpack_value_t bytes;
+    bool ok = tarantool_tarantool_index_get_bytes(index, key, &bytes, err);
+    index_msgpack_value_free(key);
+    if (!ok) {
+        return false;
+    }
+    ret->is_some = bytes.is_some;
+    if (bytes.is_some) {
+        ret->val = bytes.val;
+    }
+    return true;
+}
+
 bool exports_index_t_min(index_index_t *index,
                          index_msgpack_value_t *key,
                          index_option_msgpack_value_t *ret,

@@ -1,14 +1,14 @@
 # Go SDK for Tarantool-Wasm-Rs
 
-This module provides an idiomatic Go API for `tarantool:tarantool@0.3.0`.
+This module provides an idiomatic Go API for `tarantool:tarantool@0.4.0`.
 Database operations and optional Lua callbacks accept ordinary Go values. The
 SDK encodes MessagePack directly and releases temporary tuples. It runs inside
 Tarantool-Wasm-Rs; it is not a network client for standalone Go applications.
 The SDK covers spaces and indexes, CRUD and iteration, tuples and key definitions,
 transactions, sequences, sessions and iproto, diagnostics, logging and metrics.
 It includes raw Tarantool bindings, optional Lua callbacks and a WASI network
-adapter for TinyGo's `net` and `net/http`. Zlib is available
-only as raw WIT API. The repository license applies.
+adapter for TinyGo's `net` and `net/http`. Zlib and copied index reads are
+available only through the raw API. The repository license applies.
 
 ## Install the archive
 
@@ -62,7 +62,7 @@ exports in `main.go` to your own generated bindings; see `tests/components/base`
 package example:go-base@0.1.0;
 world sdk-test {
   include wasi:cli/imports@0.2.12;
-  include tarantool:tarantool/guest@0.3.0;
+  include tarantool:tarantool/guest@0.4.0;
   export check: func(name: string) -> string;
   export roundtrip: func(data: list<u8>) -> list<u8>;
   export wasi:cli/run@0.2.12;
@@ -219,6 +219,7 @@ registers callbacks. An open handle resolves the name dynamically on each call.
 records, enums and canonical ABI `cm.List`, `cm.Option`, `cm.Result` values without
 argument conversion. Record handles returned by raw APIs must be released with
 the corresponding WIT release; raw iterators/callbacks use `ResourceDrop`.
+`index.GetBytes` returns MessagePack bytes without a tuple handle.
 `raw/docs/adder/zlib` exposes only `Compress`, `Decompress`, `Crc32`, `Adler32`.
 For native unit tests, inject `bindings.Caller` into `New` or use
 `luacallback.OpenWithBindings`. Native raw host calls panic because no host exists.

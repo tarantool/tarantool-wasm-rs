@@ -1,7 +1,7 @@
 # JavaScript SDK for Tarantool-Wasm-Rs
 
 `twr-js-sdk` is an ESM library for JavaScript WebAssembly components running in
-Tarantool-Wasm-Rs. It wraps all interfaces of `tarantool:tarantool@0.3.0`: spaces,
+Tarantool-Wasm-Rs. It wraps all interfaces of `tarantool:tarantool@0.4.0`: spaces,
 indexes, tuples, key definitions, transactions, sequences, sessions, diagnostics,
 logging, metrics and MessagePack. CRUD and Lua callbacks accept JavaScript values
 and release temporary host tuples automatically. TypeScript declarations ship
@@ -61,7 +61,7 @@ interface api {
 }
 
 world users {
-  include tarantool:tarantool/guest@0.3.0;
+  include tarantool:tarantool/guest@0.4.0;
   export api;
 }
 ```
@@ -83,10 +83,10 @@ export const api = {
 };
 ```
 
-Fetch `tarantool:tarantool@0.3.0` from the released tarantool-wit registry. In this
-repository, `scripts/add_tarantool_registry.sh` configures the registry for `wkg`;
-use the same registry configuration in your build environment. Applications can
-also include the packaged `twr:js-sdk/guest@0.2.0` world after copying
+For an unreleased version, point the `wkg` override for `tarantool:tarantool`
+at this repository's `third-party/tarantool-wit/wit` directory. For a published
+version, use `scripts/add_tarantool_registry.sh` to configure the registry.
+Applications can also include the packaged `twr:js-sdk/guest@0.2.0` world after copying
 `node_modules/twr-js-sdk/wit/guest.wit` into their WIT dependencies. Neither approach
 requires the host's root `world adder` or its exports.
 

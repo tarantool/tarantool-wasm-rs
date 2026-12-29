@@ -218,7 +218,10 @@ export class Index {
    * @return {import('./index.js').Value[]|null}
    */
   get(key) {
-    return this.row_('get', keyBytes(key));
+    const encoded = keyBytes(key);
+    const data =
+        this.bindings_.call('index', 'getBytes', this.resolve_(), encoded);
+    return data == null ? null : unpack(data);
   }
   /**
    * @param {import('./index.js').Value=} key

@@ -4,7 +4,7 @@ world host-bindings {
   import zlib;
   import lua-callback;
 
-  include tarantool:tarantool/guest@0.3.0;
+  include tarantool:tarantool/guest@0.4.0;
 }
 
 interface zlib {

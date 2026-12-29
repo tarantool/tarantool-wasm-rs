@@ -4,6 +4,7 @@ use crate::bindings::handles::OwnedTuple;
 use crate::bindings::helpers::{debug_assert_tx_thread, unknown_error, validate_array};
 use crate::bindings::tarantool::tarantool::index;
 use crate::bindings::tarantool::tarantool::types::{BoxError, BoxTuple, Index, IteratorType};
+use crate::bindings::tuple::copy_tuple_bytes;
 use crate::bindings::types::convert_iterator_type;
 use crate::bindings::IndexIteratorImpl;
 use crate::runtime::tarantool_wasm::SyncWasmStates;
@@ -70,6 +71,21 @@ impl index::Host for SyncWasmStates {
             })
             .await?;
         tuple.map(|tuple| self.register_tuple(tuple)).transpose()
+    }
+
+    async fn get_bytes(&mut self, index: Index, key: Vec<u8>) -> Result<Option<Vec<u8>>, BoxError> {
+        let key = validate_array(key)?;
+        self.executor()
+            .execute(move || {
+                debug_assert_tx_thread();
+                let tuple = native_index(index)
+                    .get(RawBytes::new(key.on_tx()?))
+                    .map_err(map_tarantool_error)?;
+                tuple
+                    .map(|tuple| unsafe { copy_tuple_bytes(tuple.as_ptr().cast()) })
+                    .transpose()
+            })
+            .await
     }
 
     async fn min(&mut self, index: Index, key: Vec<u8>) -> Result<Option<BoxTuple>, BoxError> {

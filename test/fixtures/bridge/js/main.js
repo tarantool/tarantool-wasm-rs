@@ -1,6 +1,6 @@
-import {Iterator, new as create, retain, release, toBytes} from 'tarantool:tarantool/box-tuple@0.3.0'
-import {fromJson, toJson} from 'tarantool:tarantool/msgpack@0.3.0'
-import {spaceByName} from 'tarantool:tarantool/database@0.3.0'
+import {Iterator, new as create, retain, release, toBytes} from 'tarantool:tarantool/box-tuple@0.4.0'
+import {fromJson, toJson} from 'tarantool:tarantool/msgpack@0.4.0'
+import {spaceByName} from 'tarantool:tarantool/database@0.4.0'
 
 export function tSpaceByName(name) {
     return spaceByName(name)

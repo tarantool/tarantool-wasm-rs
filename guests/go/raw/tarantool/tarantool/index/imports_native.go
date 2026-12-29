@@ -26,6 +26,9 @@ func wasmimport_Random(index0 uint32, index1 uint32, rnd0 uint32, result *cm.Res
 func wasmimport_Get(index0 uint32, index1 uint32, key0 *uint8, key1 uint32, result *cm.Result[BoxErrorShape, cm.Option[BoxTuple], BoxError]) {
 	panic("Tarantool host imports require Wasm")
 }
+func wasmimport_GetBytes(index0 uint32, index1 uint32, key0 *uint8, key1 uint32, result *cm.Result[BoxErrorShape, cm.Option[MsgpackValue], BoxError]) {
+	panic("Tarantool host imports require Wasm")
+}
 func wasmimport_Min(index0 uint32, index1 uint32, key0 *uint8, key1 uint32, result *cm.Result[BoxErrorShape, cm.Option[BoxTuple], BoxError]) {
 	panic("Tarantool host imports require Wasm")
 }

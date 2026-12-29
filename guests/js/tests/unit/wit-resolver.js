@@ -29,6 +29,7 @@ const functions = [
   'isolation',     'begin',
   'commit',        'rollback',
   'setIsolation',  'makeSynchronous',
+  'getBytes',
 ];
 export function resolve(specifier, context, nextResolve) {
   if (specifier.startsWith('docs:adder/')) {

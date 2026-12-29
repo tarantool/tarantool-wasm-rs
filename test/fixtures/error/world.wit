@@ -1,9 +1,9 @@
 package example:error;
 
 world error {
-  import tarantool:tarantool/types@0.3.0;
-  import tarantool:tarantool/error@0.3.0;
-  use tarantool:tarantool/types@0.3.0.{box-error, error-code};
+  import tarantool:tarantool/types@0.4.0;
+  import tarantool:tarantool/error@0.4.0;
+  use tarantool:tarantool/types@0.4.0.{box-error, error-code};
 
   export t-new: func(code: error-code, message: string) -> box-error;
   export t-new-with-location: func(code: error-code, message: string, file: option<string>, line: option<u32>) -> box-error;

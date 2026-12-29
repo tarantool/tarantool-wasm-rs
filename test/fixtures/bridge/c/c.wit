@@ -8,9 +8,9 @@ world c-bridge {
     box-error as abi-box-error,
     msgpack-value as abi-msgpack-value,
   }
-  import tarantool:tarantool/tuple-format@0.3.0;
-  import tarantool:tarantool/key-def@0.3.0;
-  use tarantool:tarantool/types@0.3.0.{space, box-tuple, tuple-field, box-error, msgpack-value, index, tuple-format, key-def, key-part};
+  import tarantool:tarantool/tuple-format@0.4.0;
+  import tarantool:tarantool/key-def@0.4.0;
+  use tarantool:tarantool/types@0.4.0.{space, box-tuple, tuple-field, box-error, msgpack-value, index, tuple-format, key-def, key-part};
 
   export t-schema-version: func() -> u32;
   export t-index-by-name: func(space: space, name: string) -> result<option<index>, box-error>;

@@ -1,5 +1,5 @@
-using TarantoolSdkWorld.wit.Imports.tarantool.tarantool.v0_3_0;
-using RawSpace = TarantoolSdkWorld.wit.Imports.tarantool.tarantool.v0_3_0.ITypesImports.Space;
+using TarantoolSdkWorld.wit.Imports.tarantool.tarantool.v0_4_0;
+using RawSpace = TarantoolSdkWorld.wit.Imports.tarantool.tarantool.v0_4_0.ITypesImports.Space;
 
 namespace Tarantool.Wasm;
 
