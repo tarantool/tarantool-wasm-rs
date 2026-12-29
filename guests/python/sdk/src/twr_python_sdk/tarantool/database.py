@@ -215,23 +215,26 @@ class Space:
     def truncate(self):
         self._bindings.call("database", "truncate", self._resolve())
 
+    def _primary(self):
+        return Index(self._bindings, self, 0)
+
     def get(self, key):
-        return self.index[0].get(key)
+        return self._primary().get(key)
 
     def update(self, key, operations):
-        return self.index[0].update(key, operations)
+        return self._primary().update(key, operations)
 
     def upsert(self, value, operations):
-        return self.index[0].upsert(value, operations)
+        return self._primary().upsert(value, operations)
 
     def delete(self, key):
-        return self.index[0].delete(key)
+        return self._primary().delete(key)
 
     def select(self, key=(), **options):
-        return self.index[0].select(key, **options)
+        return self._primary().select(key, **options)
 
     def iter(self, key=(), **options):
-        return self.index[0].iter(key, **options)
+        return self._primary().iter(key, **options)
 
 
 class Spaces:

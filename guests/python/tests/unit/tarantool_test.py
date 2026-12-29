@@ -207,6 +207,24 @@ class ApiTests(unittest.TestCase):
         )
         self.assertEqual(operations, [("=", 0, 42), ("+", -1, 1)])
 
+    def test_space_get_resolves_name_once_per_call(self):
+        lookup = Mock(return_value=SimpleNamespace(id=10))
+        client = box.Tarantool(
+            bindings={
+                "database": SimpleNamespace(space_by_name=lookup),
+                "types": Mock(),
+                "index": SimpleNamespace(get=Mock(side_effect=[123, None])),
+                "box_tuple": Mock(to_bytes=lambda _: _codec.pack([1])),
+            }
+        )
+        space = client.space["users"]
+        lookup.assert_called_once_with("users")
+        for key, expected in ((1, (1,)), (2, None)):
+            with self.subTest(key=key):
+                lookup.reset_mock()
+                self.assertEqual(space.get(key), expected)
+                lookup.assert_called_once_with("users")
+
     def test_named_space_and_index_resolve_again_after_schema_change(self):
         space_id = [10]
         database = SimpleNamespace(
