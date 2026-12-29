@@ -215,6 +215,37 @@ func GetBytes(index Index, key MsgpackValue) (result cm.Result[BoxErrorShape, cm
 	return
 }
 
+// GetManyBytes represents the imported function "get-many-bytes".
+//
+// Reads full keys from one index in input order. Each occurrence of a
+// repeated key is a separate read. Reads follow the current transaction's
+// isolation rules. The batch itself provides no snapshot guarantee.
+//
+// ### Parameters
+// - `index`: The index to search.
+// - `keys`: One MessagePack array of up to 32 key arrays, at most 64 KiB
+// including the outer header. Each key has one item per index part.
+//
+// ### Returns
+// - One guest-owned tuple as a MessagePack array per hit and `none` per
+// miss. An empty array returns an empty list without accessing the index.
+//
+// ### Errors
+// - The first validation, lookup, or copy error fails the entire call.
+// - Exceeding an input limit or 1 MiB of tuple bytes, counting duplicates,
+// returns a `box-error` with error type `BatchLimitExceeded`.
+//
+//	get-many-bytes: func(index: index, keys: msgpack-value) -> result<list<option<msgpack-value>>,
+//	box-error>
+//
+//go:nosplit
+func GetManyBytes(index Index, keys MsgpackValue) (result cm.Result[BoxErrorShape, cm.List[cm.Option[MsgpackValue]], BoxError]) {
+	index0, index1 := lower_Index(index)
+	keys0, keys1 := cm.LowerList(keys)
+	wasmimport_GetManyBytes((uint32)(index0), (uint32)(index1), (*uint8)(keys0), (uint32)(keys1), &result)
+	return
+}
+
 // Min represents the imported function "min".
 //
 // Finds the minimal tuple matching the given key.

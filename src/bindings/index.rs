@@ -1,11 +1,13 @@
 use crate::bindings::database::lookup_result;
 use crate::bindings::error::map_tarantool_error;
 use crate::bindings::handles::OwnedTuple;
-use crate::bindings::helpers::{debug_assert_tx_thread, unknown_error, validate_array};
+use crate::bindings::helpers::{
+    debug_assert_tx_thread, unknown_error, validate_array, validate_extensions,
+};
 use crate::bindings::tarantool::tarantool::index;
 use crate::bindings::tarantool::tarantool::types::{BoxError, BoxTuple, Index, IteratorType};
 use crate::bindings::tuple::copy_tuple_bytes;
-use crate::bindings::types::convert_iterator_type;
+use crate::bindings::types::{convert_iterator_type, validate_batch};
 use crate::bindings::IndexIteratorImpl;
 use crate::runtime::tarantool_wasm::SyncWasmStates;
 use crate::runtime::tx::run_on_tx_detached;
@@ -17,6 +19,17 @@ use wasmtime::component::Resource;
 
 fn native_index(index: Index) -> TarantoolIndex {
     unsafe { TarantoolIndex::from_ids_unchecked(index.space_id as SpaceId, index.id as IndexId) }
+}
+
+fn get_tuple_bytes(
+    index: &TarantoolIndex,
+    key: &[u8],
+    max_size: usize,
+) -> Result<Option<Vec<u8>>, BoxError> {
+    let tuple = index.get(RawBytes::new(key)).map_err(map_tarantool_error)?;
+    tuple
+        .map(|tuple| unsafe { copy_tuple_bytes(tuple.as_ptr().cast(), max_size) })
+        .transpose()
 }
 
 impl index::Host for SyncWasmStates {
@@ -78,12 +91,38 @@ impl index::Host for SyncWasmStates {
         self.executor()
             .execute(move || {
                 debug_assert_tx_thread();
-                let tuple = native_index(index)
-                    .get(RawBytes::new(key.on_tx()?))
-                    .map_err(map_tarantool_error)?;
-                tuple
-                    .map(|tuple| unsafe { copy_tuple_bytes(tuple.as_ptr().cast()) })
-                    .transpose()
+                get_tuple_bytes(&native_index(index), key.on_tx()?, usize::MAX)
+            })
+            .await
+    }
+
+    async fn get_many_bytes(
+        &mut self,
+        index: Index,
+        keys: Vec<u8>,
+    ) -> Result<Vec<Option<Vec<u8>>>, BoxError> {
+        let batch = validate_batch(&keys)?;
+        if batch.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.executor()
+            .execute(move || {
+                debug_assert_tx_thread();
+                let index = native_index(index);
+                let mut remaining = 1024 * 1024;
+                let mut rows = Vec::with_capacity(batch.len());
+                for item in batch {
+                    let key = &keys[item.range];
+                    if item.has_extensions {
+                        validate_extensions(key)?;
+                    }
+                    let row = get_tuple_bytes(&index, key, remaining)?;
+                    if let Some(bytes) = &row {
+                        remaining -= bytes.len();
+                    }
+                    rows.push(row);
+                }
+                Ok(rows)
             })
             .await
     }

@@ -14,6 +14,7 @@ world index {
   export t-random: func(index: index, rnd: u32) -> result<option<msgpack-value>, box-error>;
   export t-get: func(index: index, key: msgpack-value) -> result<option<msgpack-value>, box-error>;
   export t-get-bytes: func(index: index, key: msgpack-value) -> result<option<msgpack-value>, box-error>;
+  export t-get-many-bytes: func(index: index, keys: msgpack-value) -> result<list<option<msgpack-value>>, box-error>;
   export t-min: func(index: index, key: msgpack-value) -> result<option<msgpack-value>, box-error>;
   export t-max: func(index: index, key: msgpack-value) -> result<option<msgpack-value>, box-error>;
   export t-count: func(index: index, iter-type: iterator-type, key: msgpack-value) -> result<u64, box-error>;

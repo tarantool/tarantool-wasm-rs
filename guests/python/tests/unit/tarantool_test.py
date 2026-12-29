@@ -65,6 +65,26 @@ class ApiTests(unittest.TestCase):
             Bindings.invoke(Mock(side_effect=source))
         self.assertIs(caught.exception.__cause__, source)
 
+    def test_get_many_encodes_keys_in_one_call(self):
+        from msgpack import ExtType
+
+        row = _codec.pack([1, "Alice"])
+        read = Mock(return_value=[row, None, None, row])
+        client = box.Tarantool(
+            bindings={"types": Mock(), "index": SimpleNamespace(get_many_bytes=read)}
+        )
+        space = client.space[512]
+        self.assertEqual(space.get_many([]), [])
+        with self.assertRaises(TypeError):
+            space.get_many("abc")
+        extension = ExtType(127, b"opaque")
+        result = space.get_many((1, (2, "b"), extension, 1))
+        self.assertEqual(result, [(1, "Alice"), None, None, (1, "Alice")])
+        read.assert_called_once()
+        self.assertEqual(
+            _codec.unpack(read.call_args.args[1]), [[1], [2, "b"], [extension], [1]]
+        )
+
     def test_row_released_on_decode_failure(self):
         release = Mock()
         bindings = Bindings(

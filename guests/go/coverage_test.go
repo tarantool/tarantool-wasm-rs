@@ -75,6 +75,7 @@ var apiCoverage = map[string]struct{ SDK, Raw any }{
 	"index/random":                 {(*twr.Index).Random, index.Random},
 	"index/get":                    {(*twr.Index).Get, index.Get},
 	"index/get-bytes":              {nil, index.GetBytes},
+	"index/get-many-bytes":         {nil, index.GetManyBytes},
 	"index/min":                    {(*twr.Index).Min, index.Min},
 	"index/max":                    {(*twr.Index).Max, index.Max},
 	"index/count":                  {(*twr.Index).Count, index.Count},
@@ -181,7 +182,7 @@ func TestReleasedWITCoverage(t *testing.T) {
 			t.Errorf("WIT function %s lacks SDK/raw mapping", fn)
 		}
 		if entry.SDK == nil && !strings.HasPrefix(fn, "zlib/") &&
-			fn != "index/get-bytes" {
+			fn != "index/get-bytes" && fn != "index/get-many-bytes" {
 			t.Errorf("%s lacks public SDK method", fn)
 		}
 	}

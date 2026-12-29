@@ -44,6 +44,10 @@ through `wasi:cli/command`.
 `index.get-bytes` reads and copies a tuple in one TX job. The Python and
 JavaScript SDKs use it for `get`.
 
+`index.get-many-bytes` reads up to 32 keys from one index in a single
+TX job. Python exposes `get_many` and JavaScript exposes `getMany` on
+spaces and indexes. Results preserve input order, misses and duplicates.
+
 `wasm.compose(components[, opts])` links independently built Wasm
 components by WIT interface and returns a module exposing the exports
 of the `root` node.

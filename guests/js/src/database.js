@@ -1,4 +1,4 @@
-import {arrayBytes, keyBytes, operationsBytes, unpack} from './codec.js';
+import {arrayBytes, keyBytes, keysBytes, operationsBytes, unpack} from './codec.js';
 import {closeAfterError, disposeHandle, Resource, usingResource} from './resource.js';
 import {enumValue, IteratorType} from './types.js';
 import {integer} from './values.js';
@@ -134,6 +134,13 @@ export class Space {
     return this.index().get(key);
   }
   /**
+   * @param {import('./index.js').Value[]} keys
+   * @return {(import('./index.js').Value[]|null)[]}
+   */
+  getMany(keys) {
+    return this.index().getMany(keys);
+  }
+  /**
    * @param {import('./index.js').Value} key
    * @param {import('./index.js').Operations} operations
    * @return {import('./index.js').Value[]|null}
@@ -222,6 +229,19 @@ export class Index {
     const data =
         this.bindings_.call('index', 'getBytes', this.resolve_(), encoded);
     return data == null ? null : unpack(data);
+  }
+  /**
+   * @param {import('./index.js').Value[]} keys
+   * @return {(import('./index.js').Value[]|null)[]}
+   */
+  getMany(keys) {
+    const encoded = keysBytes(keys);
+    if (!keys.length) {
+      return [];
+    }
+    const rows =
+        this.bindings_.call('index', 'getManyBytes', this.resolve_(), encoded);
+    return rows.map((data) => data == null ? null : unpack(data));
   }
   /**
    * @param {import('./index.js').Value=} key

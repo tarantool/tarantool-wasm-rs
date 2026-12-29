@@ -54,6 +54,18 @@ test('get reads bytes in one host call per key when IDs are known', () => {
     ['index', 'getBytes', index, pack([2])],
   ]);
 });
+test('getMany encodes keys in one call and preserves missing rows', () => {
+  const f = fakeBindings();
+  const s = createTarantool(f.bindings).space(512);
+  const row = [1, 'Alice'];
+  f.data.set(1, row);
+  assert.deepEqual(s.getMany([]), []);
+  assert.throws(() => s.getMany('abc'), TypeError);
+  assert.deepEqual(s.getMany([1, [2, 3], 1]), [row, null, row]);
+  assert.deepEqual(f.calls, [
+    ['index', 'getManyBytes', {id: 0, spaceId: 512}, pack([[1], [2, 3], [1]])],
+  ]);
+});
 test('tuple, formats and key definitions have independent ownership', () => {
   const f = fakeBindings();
   const box = createTarantool(f.bindings);

@@ -42,6 +42,24 @@ static void insert(int key) {
     reply(ok, "INSERT", &err);
 }
 
+static void get_many(uint32_t space_id) {
+    tarantool_tarantool_types_index_t index = {.space_id = space_id, .id = 0};
+    uint8_t data[] = {0x92, 0x91, 1, 0x91, 2}; // [[1], [2]]
+    tarantool_tarantool_types_msgpack_value_t keys = {.ptr = data, .len = sizeof(data)};
+    tarantool_tarantool_index_list_option_msgpack_value_t rows;
+    tarantool_tarantool_types_box_error_t err;
+    if (!tarantool_tarantool_index_get_many_bytes(&index, &keys, &rows, &err)) {
+        printf("error:GET_MANY:%" PRIu32 "\n", err.code);
+        tarantool_tarantool_types_box_error_free(&err);
+        return;
+    }
+    for (size_t i = 0; i < rows.len; i++) {
+        putchar(rows.ptr[i].is_some ? '1' : '0');
+    }
+    putchar('\n');
+    tarantool_tarantool_index_list_option_msgpack_value_free(&rows);
+}
+
 static void busy(void) {
     // Stay on the CPU while the other guest is being canceled.
     struct timespec start, now;
@@ -84,6 +102,8 @@ bool exports_wasi_cli_run_run(void) {
             }
         } else if (!strncmp(line, "INSERT ", 7)) {
             insert(atoi(line + 7));
+        } else if (!strncmp(line, "GET_MANY ", 9)) {
+            get_many(atoi(line + 9));
         } else if (!strcmp(line, "LOOP")) {
             puts("looping");
             for (;;) {}

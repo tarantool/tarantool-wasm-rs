@@ -115,6 +115,7 @@
     ],
     "raw_only": [
       "index.get-bytes",
+      "index.get-many-bytes",
       "zlib"
     ],
     "not_implemented": [

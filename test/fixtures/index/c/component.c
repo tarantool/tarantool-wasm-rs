@@ -1,5 +1,6 @@
 #include "index.h"
 #include <stdio.h>
+#include <stdlib.h>
 
 static bool tuple_to_msgpack(tarantool_tarantool_index_option_box_tuple_t *tuple,
                              index_option_msgpack_value_t *ret,
@@ -65,6 +66,31 @@ bool exports_index_t_get_bytes(index_index_t *index,
     if (bytes.is_some) {
         ret->val = bytes.val;
     }
+    return true;
+}
+
+bool exports_index_t_get_many_bytes(index_index_t *index,
+                                    index_msgpack_value_t *keys,
+                                    index_list_option_msgpack_value_t *ret,
+                                    index_box_error_t *err) {
+    tarantool_tarantool_index_list_option_msgpack_value_t rows;
+    bool ok = tarantool_tarantool_index_get_many_bytes(index, keys, &rows, err);
+    index_msgpack_value_free(keys);
+    if (!ok) {
+        return false;
+    }
+    // The generated import and export use distinct option types. Transfer
+    // the tuple buffers to the result for the post-return hook to release.
+    ret->len = rows.len;
+    ret->ptr = rows.len ? calloc(rows.len, sizeof(*ret->ptr)) : NULL;
+    for (size_t i = 0; i < rows.len; i++) {
+        if (rows.ptr[i].is_some) {
+            ret->ptr[i].is_some = true;
+            ret->ptr[i].val = rows.ptr[i].val;
+            rows.ptr[i].is_some = false;
+        }
+    }
+    tarantool_tarantool_index_list_option_msgpack_value_free(&rows);
     return true;
 }
 

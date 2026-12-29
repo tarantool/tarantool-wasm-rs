@@ -58,6 +58,12 @@ const cases = {
     }
     const index = users.index(0);
     assert(index.tupleCount === 3n && index.memorySize > 0n);
+    const bob = [2, 'Bob', 20];
+    equal(users.getMany([2, 99, 2]), [bob, null, bob]);
+    equal(users.index('name').getMany(['Bob']), [bob]);
+    const error =
+        raises(TarantoolError, () => index.getMany(Array(33).fill(1)));
+    assert(error.errorType === 'BatchLimitExceeded');
     equal(index.min(), [1, 'Alice', 10]);
     equal(index.max(), [3, 'Eve', 30]);
     assert(index.random(123) !== null);

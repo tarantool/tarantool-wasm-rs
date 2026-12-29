@@ -27,6 +27,10 @@ export function fakeBindings() {
     }
   };
   const data = new Map();
+  const readBytes = ([key]) => {
+    const row = data.get(key);
+    return row === undefined ? undefined : pack(row);
+  };
   let spaceId = 512;
   let indexId = 0;
   const modules = {
@@ -97,10 +101,8 @@ export function fakeBindings() {
       get: (_, key) => data.has(unpack(key)[0]) ?
           owned(data.get(unpack(key)[0])) :
           undefined,
-      getBytes: (_, key) => {
-        const row = data.get(unpack(key)[0]);
-        return row === undefined ? undefined : pack(row);
-      },
+      getBytes: (_, key) => readBytes(unpack(key)),
+      getManyBytes: (_, keys) => unpack(keys).map(readBytes),
       min: () => data.size ? owned([...data.values()][0]) : undefined,
       max: () => data.size ? owned([...data.values()].at(-1)) : undefined,
       random: () => data.size ? owned([...data.values()][0]) : undefined,

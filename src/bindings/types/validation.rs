@@ -1,3 +1,5 @@
+use crate::bindings::helpers::{batch_limit, illegal_params};
+use crate::bindings::tarantool::tarantool::types::BoxError;
 use rmpv::decode::read_value_ref;
 use std::io::Cursor;
 
@@ -247,6 +249,42 @@ pub fn validate_msgpack_array(data: &[u8]) -> Result<bool, String> {
         "Expected MsgPack array, got {:?}",
         other.to_owned()
     ))
+}
+
+/// Keep offsets into the original buffer so the TX job can borrow each key.
+pub(crate) struct BatchKey {
+    pub range: std::ops::Range<usize>,
+    pub has_extensions: bool,
+}
+
+pub(crate) fn validate_batch(data: &[u8]) -> Result<Vec<BatchKey>, BoxError> {
+    if data.len() > 64 * 1024 {
+        return Err(batch_limit("Encoded keys exceed 64 KiB"));
+    }
+    let mut header = Scanner::new(data);
+    let Some((ValueKind::Array, count)) = header.read_marker() else {
+        return Err(illegal_params("Expected a MessagePack array of keys"));
+    };
+    if count > 32 {
+        return Err(batch_limit("Batch exceeds 32 keys"));
+    }
+    let mut keys = Vec::with_capacity(count as usize);
+    let mut offset = header.position;
+    for _ in 0..count {
+        let (kind, key) = scan_prefix(&data[offset..]).map_err(illegal_params)?;
+        if kind != ValueKind::Array {
+            return Err(illegal_params("Expected a MessagePack array for each key"));
+        }
+        keys.push(BatchKey {
+            range: offset..offset + key.position,
+            has_extensions: key.extension.is_some(),
+        });
+        offset += key.position;
+    }
+    if offset != data.len() {
+        return Err(illegal_params("Trailing bytes after MessagePack keys"));
+    }
+    Ok(keys)
 }
 
 /// Walk a structurally validated array, including extensions in nested values.

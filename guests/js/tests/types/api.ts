@@ -50,7 +50,10 @@ raw.tupleFormat.default();
 const count: bigint = raw.index.tupleCount({id: 0, spaceId: 512});
 const bytes: Uint8Array|undefined =
     raw.index.getBytes({id: 0, spaceId: 512}, data);
-void[result, count, bytes];
+const rows: (Value[]|null)[] = box.space(512).getMany([1, [2, 3]]);
+const batch: (Uint8Array|undefined)[] =
+    raw.index.getManyBytes({id: 0, spaceId: 512}, data);
+void[result, count, bytes, rows, batch];
 
 // @ts-expect-error raw zlib requires the WIT level argument
 compress(new Uint8Array());

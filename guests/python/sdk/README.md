@@ -39,8 +39,8 @@ with users.iter() as cursor:
         print(row)
 ```
 
-`Space` supports insert, replace, update, upsert, delete, truncate, get, select
-and iter. Key operations use index 0. `Index` also supports min, max, random,
+`Space` supports insert, replace, update, upsert, delete, truncate, get, get_many,
+select and iter. Key operations use index 0. `Index` also supports min, max, random,
 count, `len(index)` and `memory_size`. Look up spaces/indexes by name or ID.
 Name lookups resolve again on each operation, so they do not retain stale IDs
 after a schema change. `box.schema_version()` exposes the host schema version.
@@ -52,6 +52,13 @@ Field numbers in update operations are zero-based, including host tuple updates.
 `select()`/`iter()` default to ALL for an empty key and EQUAL otherwise;
 override with `mode=box.IteratorType.GREATER_THAN_OR_EQUAL`, for example.
 `random(seed)` forwards an explicit unsigned 32-bit seed.
+
+`users.get_many([2, 99, 2])` reads each key in order, including duplicates,
+and returns `None` for each miss. Use `index.get_many([(1, "a"), (2, "b")])`
+for compound keys. The entire call fails on error. The host accepts up to
+32 keys, 64 KiB of encoded input and 1 MiB of tuple data, counting duplicates.
+Reads follow the current transaction's isolation rules. The batch itself
+provides no snapshot guarantee.
 
 `select()` materializes rows. Index iterators close at exhaustion or on failure;
 use `with` for early exits. Resources also have an idempotent `close()`.
