@@ -10,7 +10,7 @@ Supported componentize-py is 0.26.0 (embedded CPython 3.15.2), with wasm-tools
 The wheel supports Python 3.10+; that does not select the embedded interpreter.
 
 [The Tarantool API](sdk/README.md) wraps all interfaces in
-`tarantool-wit@0.3.0` and the runtime's Lua callbacks. Raw bindings remain
+`tarantool-wit@0.4.0` and the runtime's Lua callbacks. Raw bindings remain
 available through `import _tarantool`. This API does not require `install()`.
 
 ## Standard library support

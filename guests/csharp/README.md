@@ -1,7 +1,7 @@
 # C# guest SDK for Tarantool-Wasm-Rs
 
 `Tarantool.Wasm` is a small synchronous guest library for
-`tarantool:tarantool@0.3.0`: spaces, indexes, CRUD, scans, owned tuples, host
+`tarantool:tarantool@0.4.0`: spaces, indexes, CRUD, scans, owned tuples, host
 errors and MessagePack with Tarantool extensions. It executes inside a Wasm
 component hosted by Tarantool-Wasm-Rs. Schema creation remains the Lua host's
 responsibility. This is not an IPROTO network client.

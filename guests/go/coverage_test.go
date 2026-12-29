@@ -29,7 +29,7 @@ import (
 )
 
 // Every entry contains real method/function references, checked by the Go compiler.
-// Raw-only zlib intentionally has no public convenience method.
+// Copied index reads and zlib are available only through the raw API.
 var apiCoverage = map[string]struct{ SDK, Raw any }{
 	"metrics/uptime":               {(*twr.Client).Uptime, metrics.Uptime},
 	"box-tuple/iterator.new":       {(*twr.Tuple).Cursor, boxtuple.IteratorNew},
@@ -74,6 +74,7 @@ var apiCoverage = map[string]struct{ SDK, Raw any }{
 	"index/memory-size":            {(*twr.Index).MemorySize, index.MemorySize},
 	"index/random":                 {(*twr.Index).Random, index.Random},
 	"index/get":                    {(*twr.Index).Get, index.Get},
+	"index/get-bytes":              {nil, index.GetBytes},
 	"index/min":                    {(*twr.Index).Min, index.Min},
 	"index/max":                    {(*twr.Index).Max, index.Max},
 	"index/count":                  {(*twr.Index).Count, index.Count},
@@ -179,7 +180,8 @@ func TestReleasedWITCoverage(t *testing.T) {
 		if !ok || entry.Raw == nil {
 			t.Errorf("WIT function %s lacks SDK/raw mapping", fn)
 		}
-		if !strings.HasPrefix(fn, "zlib/") && entry.SDK == nil {
+		if entry.SDK == nil && !strings.HasPrefix(fn, "zlib/") &&
+			fn != "index/get-bytes" {
 			t.Errorf("%s lacks public SDK method", fn)
 		}
 	}
@@ -229,10 +231,10 @@ func TestBindingCoverage(t *testing.T) {
 		}
 		return strings.Join(parts, "")
 	}
-	for name := range apiCoverage {
+	for name, entry := range apiCoverage {
 		parts := strings.SplitN(name, "/", 2)
-		if parts[0] == "zlib" || parts[0] == "lua-callback" {
-			continue // Optional adapters have their own runtime and unit tests.
+		if entry.SDK == nil || parts[0] == "lua-callback" {
+			continue // Raw imports and Lua callbacks bypass the main dispatcher.
 		}
 		operation := pascal(parts[1])
 		if method := strings.SplitN(parts[1], ".", 2); len(method) == 2 {

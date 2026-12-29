@@ -67,6 +67,25 @@ g.test_get_missing_and_malformed_key = function(cg)
     t.assert_str_contains(res[2].message, 'Trailing bytes')
 end
 
+g.test_get_bytes = function(cg)
+    for _, key in ipairs({2, 4}) do
+        local encoded = utils.enc({key})
+        local expected = wasm.call(cg.m, 't-get', cg.idx, encoded)
+        local before = wasm.stats().tx_wait.count
+        local res = wasm.call(cg.m, 't-get-bytes', cg.idx, encoded)
+        t.assert_equals(wasm.stats().tx_wait.count - before, 1)
+        t.assert_equals(res, expected)
+    end
+
+    local res = wasm.call(cg.m, 't-get-bytes', cg.idx, {0x91, 1, 0xc0})
+    t.assert_equals(res[1], false)
+    t.assert_str_contains(res[2].message, 'Trailing bytes')
+
+    res = wasm.call(cg.m, 't-get-bytes', cg.idx, utils.enc({'wrong type'}))
+    t.assert_equals(res[1], false)
+    t.assert_equals(res[2].code, box.error.KEY_PART_TYPE)
+end
+
 g.test_min = function(cg)
     local res = wasm.call(cg.m, 't-min', cg.idx, utils.enc({}))
 

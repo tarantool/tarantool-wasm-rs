@@ -48,7 +48,9 @@ const handle: raw.BoxTuple = raw.boxTuple.new(data);
 raw.boxTuple.release(handle);
 raw.tupleFormat.default();
 const count: bigint = raw.index.tupleCount({id: 0, spaceId: 512});
-void[result, count];
+const bytes: Uint8Array|undefined =
+    raw.index.getBytes({id: 0, spaceId: 512}, data);
+void[result, count, bytes];
 
 // @ts-expect-error raw zlib requires the WIT level argument
 compress(new Uint8Array());

@@ -22,7 +22,7 @@ only Tarantool and the native module.
 
 A guest is the code running inside a WebAssembly component. These SDKs
 wrap the [Tarantool interfaces](https://github.com/mandesero/tarantool-wit)
-(`tarantool:tarantool@0.3.0`) and support Tarantool MessagePack types.
+(`tarantool:tarantool@0.4.0`) and support Tarantool MessagePack types.
 Use the SDK archive from the [release](https://github.com/tarantool/tarantool-wasm-rs/releases/latest)
 or build a package from the repository root with `just` and `wkg`.
 

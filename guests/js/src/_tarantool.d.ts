@@ -63,6 +63,8 @@ export namespace index {
   export function random(index: T.Index, rnd: number): T.BoxTuple|undefined;
   export function get(index: T.Index, key: T.MsgpackValue): T.BoxTuple
       |undefined;
+  export function getBytes(index: T.Index, key: T.MsgpackValue): T.MsgpackValue
+      |undefined;
   export function min(index: T.Index, key: T.MsgpackValue): T.BoxTuple
       |undefined;
   export function max(index: T.Index, key: T.MsgpackValue): T.BoxTuple

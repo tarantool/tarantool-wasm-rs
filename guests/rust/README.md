@@ -1,7 +1,7 @@
 # Rust guest SDK
 
 `tarantool-wasm` runs **inside tarantool-wasm-rs**. It is not a network client.
-Its world includes `tarantool:tarantool/guest@0.3.0`.
+Its world includes `tarantool:tarantool/guest@0.4.0`.
 
 ## Build the SDK
 

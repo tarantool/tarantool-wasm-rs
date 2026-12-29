@@ -1,4 +1,4 @@
-using TarantoolSdkWorld.wit.Imports.tarantool.tarantool.v0_3_0;
+using TarantoolSdkWorld.wit.Imports.tarantool.tarantool.v0_4_0;
 
 namespace Tarantool.Wasm;
 

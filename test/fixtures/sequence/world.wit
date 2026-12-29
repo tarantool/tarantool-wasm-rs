@@ -1,10 +1,10 @@
 package example:sequence;
 
 world sequence {
-  import tarantool:tarantool/types@0.3.0;
-  import tarantool:tarantool/sequence@0.3.0;
-  import tarantool:tarantool/log@0.3.0;
-  use tarantool:tarantool/types@0.3.0.{sequence, space, sequence-info, sequence-binding, box-error};
+  import tarantool:tarantool/types@0.4.0;
+  import tarantool:tarantool/sequence@0.4.0;
+  import tarantool:tarantool/log@0.4.0;
+  use tarantool:tarantool/types@0.4.0.{sequence, space, sequence-info, sequence-binding, box-error};
 
   export t-sequence-by-name: func(name: string) -> result<option<sequence>, box-error>;
   export t-info: func(seq: sequence) -> result<sequence-info, box-error>;

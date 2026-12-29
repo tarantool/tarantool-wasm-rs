@@ -1,6 +1,6 @@
 import json
 
-from wit.imports.tarantool.tarantool_v0_3 import box_tuple, database, msgpack
+from wit.imports.tarantool.tarantool_v0_4 import box_tuple, database, msgpack
 
 import wit
 

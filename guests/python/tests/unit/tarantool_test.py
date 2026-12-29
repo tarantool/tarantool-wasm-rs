@@ -213,8 +213,9 @@ class ApiTests(unittest.TestCase):
             bindings={
                 "database": SimpleNamespace(space_by_name=lookup),
                 "types": Mock(),
-                "index": SimpleNamespace(get=Mock(side_effect=[123, None])),
-                "box_tuple": Mock(to_bytes=lambda _: _codec.pack([1])),
+                "index": SimpleNamespace(
+                    get_bytes=Mock(side_effect=[_codec.pack([1]), None])
+                ),
             }
         )
         space = client.space["users"]

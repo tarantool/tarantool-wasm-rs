@@ -42,6 +42,18 @@ test('CRUD decodes rows and releases every temporary tuple', () => {
   assert.equal(f.handles.size, 0);
   assert.throws(() => s.insert({id: 1}));
 });
+test('get reads bytes in one host call per key when IDs are known', () => {
+  const f = fakeBindings();
+  const s = createTarantool(f.bindings).space(512);
+  f.data.set(1, [1, 'Alice']);
+  assert.deepEqual(s.get(1), [1, 'Alice']);
+  assert.equal(s.get(2), null);
+  const index = {id: 0, spaceId: 512};
+  assert.deepEqual(f.calls, [
+    ['index', 'getBytes', index, pack([1])],
+    ['index', 'getBytes', index, pack([2])],
+  ]);
+});
 test('tuple, formats and key definitions have independent ownership', () => {
   const f = fakeBindings();
   const box = createTarantool(f.bindings);

@@ -23,13 +23,18 @@ Select the JavaScript toolchain in tarawasm and install npm. Download
 `tarantool-wasm-0.2.0-sdk.tar.gz` from the
 [v0.2.0 release](https://github.com/tarantool/tarantool-wasm-rs/releases/tag/v0.2.0)
 into the project directory. It contains the [JavaScript SDK](../guests/js/README.md)
-and the WIT dependencies.
+and the WIT dependencies. Use the runtime from the same release.
 
 ```sh
 tar -xzf tarantool-wasm-0.2.0-sdk.tar.gz
 mkdir wit
 cp -R tarantool-wasm-0.2.0-sdk/wit/js/deps wit/
 ```
+
+For a runtime built from source, run `just js-sdk` in the same checkout.
+Use its `guests/js/wit/deps` and `guests/js/dist/twr-js-sdk-0.2.0.tgz` in
+place of the release files and set the WIT import below to
+`tarantool:tarantool/guest@0.4.0`.
 
 Save the following as `wit/stats.wit`. The `include` brings in Tarantool
 operations. The `option` return type lets Lua receive `nil` if the tuple

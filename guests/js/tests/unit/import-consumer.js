@@ -3,6 +3,8 @@ import * as raw from 'twr-js-sdk/_tarantool';
 
 new Tarantool();
 box.space('users').index('primary');
-if (typeof raw.database.insert !== 'function') {
+if (typeof raw.database.insert !== 'function' ||
+    typeof raw.index.get !== 'function' ||
+    typeof raw.index.getBytes !== 'function') {
   throw new Error('missing raw export');
 }

@@ -1,7 +1,7 @@
 # Tarantool Python API
 
 The `twr-python-sdk` wheel provides `twr_python_sdk.tarantool` for
-`tarantool:tarantool@0.3.0` and the runtime's `docs:adder/lua-callback@0.1.3`.
+`tarantool:tarantool@0.4.0` and the runtime's `docs:adder/lua-callback@0.1.3`.
 It runs inside a component hosted by this repository's native module.
 Importing it does not install standard-library ports or call Tarantool.
 
@@ -12,10 +12,12 @@ to componentize-py. The SDK uses MessagePack's pure Python implementation.
 Include the database imports in your WIT world:
 
 ```wit
-include tarantool:tarantool/guest@0.3.0;
+include tarantool:tarantool/guest@0.4.0;
 ```
 
-Fetch that dependency with the repository's Tarantool registry configuration.
+For an unreleased version, point the `wkg` override for `tarantool:tarantool`
+at this repository's `third-party/tarantool-wit/wit` directory. For a published
+version, use `scripts/add_tarantool_registry.sh` to configure the registry.
 You can instead import individual interfaces when the component uses only part
 of the API. Compile with the componentize-py instructions in
 [the Python README](../README.md).

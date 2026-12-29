@@ -1,5 +1,5 @@
 (component
-  (import "tarantool:tarantool/metrics@0.3.0" (instance $metrics
+  (import "tarantool:tarantool/metrics@0.4.0" (instance $metrics
     (export "uptime" (func (result f64)))))
   (component $provider
     (import "uptime" (func $uptime (result f64)))

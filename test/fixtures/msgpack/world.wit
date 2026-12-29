@@ -1,9 +1,9 @@
 package example:msgpack;
 
 world msgpack {
-  import tarantool:tarantool/types@0.3.0;
-  import tarantool:tarantool/msgpack@0.3.0;
-  use tarantool:tarantool/types@0.3.0.{box-error};
+  import tarantool:tarantool/types@0.4.0;
+  import tarantool:tarantool/msgpack@0.4.0;
+  use tarantool:tarantool/types@0.4.0.{box-error};
 
   export t-encode: func(data: list<u8>) -> result<list<u8>, box-error>;
   export t-decode: func(data: list<u8>) -> result<list<u8>, box-error>;

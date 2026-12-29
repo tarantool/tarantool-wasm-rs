@@ -16,6 +16,23 @@ use crate::runtime::tx::run_on_tx_detached;
 use tarantool::tuple::Tuple;
 use wasmtime::component::Resource;
 
+/// # Safety
+/// Call on TX with a live tuple reference held until the copy completes.
+pub(super) unsafe fn copy_tuple_bytes(
+    ptr: *mut ffi::types::BoxTupleT,
+) -> Result<Vec<u8>, BoxError> {
+    debug_assert_tx_thread();
+    let size = unsafe { ffi::tuple::box_tuple_bsize(ptr) };
+    let mut buf = Vec::with_capacity(size);
+    let actual_size = unsafe { ffi::tuple::box_tuple_to_buf(ptr, buf.as_mut_ptr() as _, size) };
+    if actual_size < 0 {
+        return Err(handle_tarantool_error());
+    }
+    // The tuple is immutable, so box_tuple_bsize covers the entire copy.
+    unsafe { buf.set_len(actual_size as usize) };
+    Ok(buf)
+}
+
 fn copy_msgpack_value(tuple: u64, field: *const u8) -> Result<Vec<u8>, BoxError> {
     let mut size = 0;
     let data = unsafe { ffi::tuple::box_tuple_data(tuple as *mut _, &mut size) };
@@ -107,19 +124,7 @@ impl box_tuple::Host for SyncWasmStates {
     async fn to_bytes(&mut self, t: BoxTuple) -> Result<Vec<u8>, BoxError> {
         let ptr = self.tuple_ptr(t)?;
         self.executor()
-            .execute(move || {
-                debug_assert_tx_thread();
-                let size = unsafe { ffi::tuple::box_tuple_bsize(ptr as *mut _) };
-                let mut buf = Vec::with_capacity(size);
-                let actual_size = unsafe {
-                    ffi::tuple::box_tuple_to_buf(ptr as *mut _, buf.as_mut_ptr() as _, size)
-                };
-                if actual_size < 0 {
-                    return Err(handle_tarantool_error());
-                }
-                unsafe { buf.set_len(actual_size as usize) };
-                Ok(buf)
-            })
+            .execute(move || unsafe { copy_tuple_bytes(ptr as *mut _) })
             .await
     }
 

@@ -371,6 +371,7 @@ def transactions():
     assert users.get(12) is None and box.transaction.id is None
     box.transaction.begin()
     users.replace((13, "explicit rollback", 1))
+    assert users.get(13) == (13, "explicit rollback", 1)
     box.transaction.rollback()
     assert users.get(13) is None
     box.transaction.begin()
