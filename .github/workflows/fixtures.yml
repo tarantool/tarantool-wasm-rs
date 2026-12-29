@@ -36,7 +36,7 @@ jobs:
           path: |
             target/test-fixtures/dist
             target/test-fixtures/stamps
-          key: fixtures-${{ env.FIXTURE_GROUP }}-${{ hashFiles('test/fixtures/**', 'wit/**/*.wit', 'third-party/wasi-tls/wit/*.wit', 'wkg.lock', 'wkg.toml', '.github/workflows/fixtures.yml') }}
+          key: fixtures-${{ env.FIXTURE_GROUP }}-${{ hashFiles('test/fixtures/**', 'wit/**/*.wit', 'third-party/wasi-tls/wit/*.wit', 'third-party/tarantool-wit/wit/*.wit', 'wkg.lock', 'wkg.toml', '.github/workflows/fixtures.yml') }}
           restore-keys: fixtures-${{ env.FIXTURE_GROUP }}-
       - name: Install and test fixture builder
         run: |

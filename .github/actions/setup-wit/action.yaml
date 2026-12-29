@@ -53,6 +53,10 @@ runs:
           ~/Library/Caches/wasm-pkg
         key: ${{ runner.os }}-wit-packages-${{ hashFiles('wkg.lock') }}
 
+    - name: Check out the pinned Tarantool interfaces
+      shell: bash
+      run: git submodule update --init third-party/tarantool-wit
+
     - name: Fetch WIT dependencies
       if: inputs.fetch == 'true'
       shell: bash

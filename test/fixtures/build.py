@@ -62,7 +62,11 @@ def sources(lang, path):
             files[dest] = src
     wit = "\n".join(p.read_text() for p in files.values() if p.suffix == ".wit")
     for dep in dependencies(wit, path.parent.name):
-        subdir = "tls/" if dep.parent.name.startswith("wasi-tls-") else ""
+        subdir = ""
+        if dep.parent.name.startswith("wasi-tls-"):
+            subdir = "tls/"
+        elif dep.parent.name.startswith("tarantool-tarantool-"):
+            subdir = "tarantool/"
         files["wit/deps/" + subdir + dep.name] = dep
     return files
 

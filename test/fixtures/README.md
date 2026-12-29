@@ -41,9 +41,11 @@ directory can add a WIT file defining `<language>-<name>`, for example
 
 After changing the host contract, run `just` again. Update versioned imports
 in the fixture worlds and run `python3 test/fixtures/build.py --check-wit`.
-The builder uses the host's `wit/host.wit`, locked packages and local TLS
-override. It checks package digests against `wkg.lock` and compares interface
-names, versions and directions with the host world. The WAT fixtures in
+The builder checks the prepared Tarantool files against the current
+`third-party/tarantool-wit/wit` sources, including uncommitted changes.
+It checks WASI package digests against `wkg.lock`, uses the local TLS override
+and compares interface names, versions and directions with the host world.
+The WAT fixtures in
 `NO_WIT` in `build.py` have exports that WIT cannot express. The builder
 skips the WIT check for those fixtures but still validates the components.
 The Preview 1 command must export `wasi:cli/run@0.2.3` to match its adapter.
