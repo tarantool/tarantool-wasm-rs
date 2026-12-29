@@ -12,11 +12,12 @@ If Homebrew has multiple versions, run
 The [Python SSL port](../guests/python/ports/ssl/README.md#runtime-dependency)
 uses the headers at build time and loads OpenSSL on the first SSL operation.
 
-The default [`just` recipe](../justfile) initializes the WASI TLS submodule,
-configures `wkg` to fetch `tarantool:tarantool` from GHCR, fetches WIT
-dependencies into `wit/deps/` and builds the debug module. To keep the registry
-settings separate from `~/.config/wasm-pkg/config.toml`, set `WKG_CONFIG_FILE`
-to another path before running `just`.
+The default [`just` recipe](../justfile) initializes the Tarantool WIT and
+WASI TLS submodules, prepares `wit/deps/` and builds the debug module.
+[`wkg.toml`](../wkg.toml) points to both source directories. The remaining
+WASI packages come from the registry with digests pinned in `wkg.lock`.
+Set `WKG_CONFIG_FILE` before running `just` to use a separate configuration
+file instead of `~/.config/wasm-pkg/config.toml`.
 
 ```sh
 git clone https://github.com/tarantool/tarantool-wasm-rs.git
@@ -38,6 +39,58 @@ for release. Both recipes install the library in the repository so
 
 Use `just install-module debug` or `just install-module release` to switch
 between existing builds. Rerun `just` after changing WIT dependencies.
+
+## Developing Tarantool interfaces
+
+Start a branch in the submodule and edit `third-party/tarantool-wit/wit/`.
+The first checkout uses the commit recorded in this repository. Subsequent
+builds keep the selected branch and read uncommitted edits.
+
+```sh
+just wit-fetch
+git -C third-party/tarantool-wit switch -c new-interface
+```
+
+For a new import in the `guest` world, bump the WIT package minor version
+once per development cycle, for example from `0.3.0` to `0.4.0`. Set `@since`
+on new declarations to the new version and keep existing annotations.
+Update the imports in [the host world](../wit/host.wit), fixtures and SDKs
+adopting the change. After implementing the host bindings,
+run `just` and `python3 test/fixtures/build.py --check-wit`. Use `just wit-fetch`
+to refresh the prepared files without compiling Rust.
+
+SDK builds use Python 3 to select the dependency. For example, `just sdk-wit js`
+prepares JavaScript WIT only and `just js-sdk` also builds the package. When
+the imported version matches the submodule, a temporary `wkg.toml` points to
+its sources. The SDK's own manifest and lock stay portable. Other versions
+come from GHCR. An SDK that still imports an older release needs a compatible
+host to run. Use `TWR_WIT_SOURCE=registry just js-sdk` to test the published
+contract explicitly. Applications that fetch WIT from the registry need a
+published package for the version they import.
+
+Before sharing a change, make the WIT commit available from the submodule's
+remote and record its commit ID in this repository. After switching runtime
+branches, use `git submodule update --init third-party/tarantool-wit` to
+return to the recorded revision when you have saved your local work.
+
+### Preparing a release
+
+Follow `third-party/tarantool-wit/RELEASING.md` to publish the WIT package.
+Record its tagged commit in the runtime. For each SDK, interpreter or
+test project whose imports changed, run `wkg fetch --type wasm` in the
+directory containing its `wkg.toml` after `just patch-wkg-config`. Commit
+the updated locks. Run the following checks with Python 3.11+, `wasm-tools`
+and `wkg` before tagging the runtime.
+
+```sh
+git -C third-party/tarantool-wit fetch --tags origin
+just wit-verify-release
+```
+
+On runtime release tags, CI builds SDKs with registry dependencies. Before
+packaging, it checks the submodule commit against the WIT tag, compares the
+decoded package from GHCR with the sources and verifies the version and
+digest in each Tarantool dependency lock.
 
 ## Running tests
 

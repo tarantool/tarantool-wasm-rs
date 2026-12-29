@@ -1,19 +1,19 @@
 # Rust guest SDK
 
 `tarantool-wasm` runs **inside tarantool-wasm-rs**. It is not a network client.
-It uses the released `tarantool:tarantool@0.3.0` contract, with the version and
-digest recorded in `wkg.lock`.
+Its world includes `tarantool:tarantool/guest@0.3.0`.
 
 ## Build the SDK
 
-Install Rust 1.96.0 or newer, wkg and just. From the repository root:
+Install Rust 1.96.0 or newer, Python 3, wkg and just. Run from the repository root.
 
 ```sh
 just rust-sdk
 ```
 
-This configures the Tarantool registry, replaces downloaded WIT dependencies,
-builds the library and creates a verified package at
+The recipe uses the Tarantool WIT submodule when its version matches the
+SDK's WIT import and fetches other versions from GHCR. It builds the
+library and creates a verified package at
 `guests/rust/target/package/tarantool-wasm-0.2.0.crate`.
 
 To build the host and SDK together, with the host's build dependencies installed
@@ -23,21 +23,19 @@ To build the host and SDK together, with the host's build dependencies installed
 just all rust-sdk
 ```
 
-The equivalent manual SDK build does not require just:
+To build against the package pinned in `wkg.lock`, use
+`TWR_WIT_SOURCE=registry just rust-sdk` or run these commands manually.
 
 ```sh
 bash scripts/add_tarantool_registry.sh
 cd guests/rust
-rm -rf wit/deps
-wkg wit fetch --type wasm
+wkg fetch --type wasm
 cargo build --locked
 cargo package --locked --allow-dirty
 ```
 
-Clear `wit/deps` before fetching to remove dependencies left by another WIT
-version. `wkg.lock` is maintained with the SDK; changing the WIT version requires
-updating that lock explicitly. `--allow-dirty` lets Cargo include the downloaded,
-Git-ignored WIT dependency in the package.
+Update `wkg.lock` once the new WIT version is published. `--allow-dirty`
+lets Cargo include the Git-ignored WIT dependency in the package.
 
 Cargo does not fetch WIT. When using a repository checkout as a path dependency,
 prepare it with either process above before running Cargo in your application.
