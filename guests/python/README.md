@@ -28,12 +28,13 @@ packages from `interpreter/requirements-build.txt`; the SDK does not require the
 Run from the repository root with Python 3.10+, pip, just and wkg installed:
 
 ```sh
-just patch-wkg-config
 just python-sdk
 ```
 
-The recipe fetches `tarantool:tarantool@0.3.0` from the registry using
-`wkg.lock` and creates `guests/python/dist/twr_python_sdk-0.2.0-py3-none-any.whl`.
+The recipe uses the Tarantool WIT submodule when its version matches the
+SDK's WIT import and fetches other versions from GHCR. To select the published
+contract, run `TWR_WIT_SOURCE=registry just python-sdk`. The output is
+`guests/python/dist/twr_python_sdk-0.2.0-py3-none-any.whl`.
 It builds only the SDK. Packaging dependencies and wheel timestamps are pinned.
 The wheel includes the small SDK world, registry configuration and lock under
 `twr_python_sdk/wit/sdk/`; full database WIT is fetched rather than vendored.

@@ -9,7 +9,7 @@ responsibility. This is not an IPROTO network client.
 ## Build the package
 
 C# support is experimental and requires a Linux amd64 build environment.
-Install `wkg` and `just` on the machine running the build recipes.
+Install Python 3, `wkg` and `just` on the machine running the build recipes.
 Use a [tarawasm](https://github.com/mandesero/tarawasm) `csharp` Docker image
 with the revision and toolchain versions in [sdk-manifest.json](sdk-manifest.json).
 In that tarawasm checkout:
@@ -26,10 +26,10 @@ just csharp-sdk
 ```
 
 The local NuGet package is `guests/csharp/dist/Tarantool.Wasm.0.2.0.nupkg`.
-The recipe configures the Tarantool registry, fetches the released
-`tarantool:tarantool@0.3.0` dependency with the digest in `wkg.lock`, generates
-internal C# bindings and packs the library. Downloaded WIT and bindings are
-build outputs; the repository only maintains the SDK world and lock file.
+The recipe uses the Tarantool WIT submodule when its version matches the
+SDK's WIT imports and fetches other versions from GHCR. To select the published
+contract, run `TWR_WIT_SOURCE=registry just csharp-sdk`. The recipe generates
+internal C# bindings and packs the library.
 The package includes its component-type WIT and `wkg.lock`, so applications
 using the package do not need `wkg` or the SDK source checkout.
 

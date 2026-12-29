@@ -12,16 +12,18 @@ only as raw WIT API. The repository license applies.
 
 ## Install the archive
 
-Install Go 1.27 or newer, `wkg`, `wasm-tools` and `just`. From the repository root:
+Install Go 1.27 or newer, Python 3, `wkg`, `wasm-tools` and `just`.
+Run from the repository root.
 
 ```sh
 just go-sdk
 ```
 
-This configures the registry, fetches dependencies with the versions and digests
-in `wkg.lock`, builds the Go library and creates
-`guests/go/dist/twr-go-sdk-0.2.0.tar.gz`. The database WIT comes from the released
-`tarantool:tarantool@0.3.0` package; downloaded dependencies remain build outputs.
+The recipe uses the Tarantool WIT submodule when its version matches the
+SDK's WIT import and fetches other versions from GHCR. To select the published
+contract, run `TWR_WIT_SOURCE=registry just go-sdk`. The recipe builds the
+Go library and creates
+`guests/go/dist/twr-go-sdk-0.2.0.tar.gz`.
 The archive includes the SDK worlds, lock and raw bindings, so installing it
 does not require WIT tools or the source checkout. Building the SDK archive
 does not run tests or compile application components.
@@ -328,7 +330,7 @@ bash tests/pack.sh
 ```
 
 `TestReleasedWITCoverage` reads `dist/released-tarantool.wit`, rendered by the
-SDK build from the locked registry dependency. `TWR_GO_WIT` can select another
+SDK build from the selected contract. `TWR_GO_WIT` can select another
 rendered contract. `tests/pack.sh` only tests the existing archive; it does not
 build or repack it. It installs the archive in two unrelated Go modules.
 

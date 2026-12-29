@@ -15,16 +15,19 @@ JavaScript interpreter are outside this stage.
 
 ## Install and write a component
 
-Install Node.js, npm, `wkg`, `wasm-tools` and `just`. From the repository root:
+Install Node.js, npm, Python 3, `wkg`, `wasm-tools` and `just`.
+Run from the repository root.
 
 ```sh
 just js-sdk
 ```
 
-The recipe configures the registry, fetches `tarantool:tarantool@0.3.0` with
-the digest in `wkg.lock` and creates `guests/js/dist/twr-js-sdk-0.2.0.tgz`.
-Downloaded WIT is a build output. The package contains the SDK worlds, registry
-configuration and lock; it does not embed the full database contract.
+The recipe uses the Tarantool WIT submodule when its version matches the
+SDK's WIT import and fetches other versions from GHCR. To select the published
+contract, run `TWR_WIT_SOURCE=registry just js-sdk`. The output is
+`guests/js/dist/twr-js-sdk-0.2.0.tgz`.
+The package contains the SDK worlds, registry configuration and lock.
+Applications fetch the full database contract separately.
 The SDK ships JavaScript sources and TypeScript declarations, so packaging
 requires no compiler, development dependencies or test execution.
 
@@ -299,7 +302,7 @@ settings. DNS lookup also requires `allow_ip_name_lookup`.
 ## Development checks
 
 Build the SDK with `just js-sdk` first. From `guests/js`, run native tests,
-declaration checks, released WIT coverage and archive installation manually:
+declaration checks, WIT coverage and archive installation manually:
 
 ```sh
 npm ci --ignore-scripts
@@ -310,7 +313,7 @@ bash tests/pack.sh
 ```
 
 `tests/check-coverage.js` reads `dist/released-tarantool.wit`, rendered by the
-SDK build from the locked registry dependency. `tests/pack.sh` tests the existing
+SDK build from the selected contract. `tests/pack.sh` tests the existing
 archive without rebuilding it, including declarations used by an external
 consumer. Formatting and lint checks are separate:
 
