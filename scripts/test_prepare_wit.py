@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from check_wit_release import check_sdk
 from prepare_wit import prepare
 
 
@@ -63,6 +64,23 @@ class PrepareWitTests(unittest.TestCase):
         ))
         with self.assertRaisesRegex(ValueError, "multiple Tarantool WIT versions"):
             prepare(self.sdk, self.contract, "auto")
+
+    def test_release_requires_published_lock_and_portable_manifest(self):
+        (self.sdk / "wkg.lock").write_text(
+            '[[packages]]\nname = "tarantool:tarantool"\nregistry = "ghcr.io"\n'
+            '[[packages.versions]]\nrequirement = "=0.4.0"\nversion = "0.4.0"\n'
+            'digest = "sha256:expected"\n'
+        )
+        check_sdk(self.sdk, "0.4.0", "sha256:expected")
+        with self.assertRaisesRegex(ValueError, "must pin"):
+            check_sdk(self.sdk, "0.4.0", "sha256:changed")
+        with self.assertRaisesRegex(ValueError, "must pin"):
+            check_sdk(self.sdk, "0.5.0", "sha256:expected")
+        (self.sdk / "wkg.toml").write_text(
+            '[overrides]\n"tarantool:tarantool" = { path = "../local contract" }\n'
+        )
+        with self.assertRaisesRegex(ValueError, "overrides"):
+            check_sdk(self.sdk, "0.4.0", "sha256:expected")
 
 
 if __name__ == "__main__":

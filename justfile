@@ -38,6 +38,9 @@ wit-fetch: wit-setup
 wit-build: wit-setup
     sh -c "{{ wkg_build }}"
 
+wit-verify-release: submodule-tarantool-wit patch-wkg-config
+    python3 scripts/check_wit_release.py
+
 build: && (install-module "debug")
     cargo build
 
