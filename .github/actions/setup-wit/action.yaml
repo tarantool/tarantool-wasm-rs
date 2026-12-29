@@ -57,6 +57,11 @@ runs:
       shell: bash
       run: git submodule update --init third-party/tarantool-wit
 
+    - name: Build release SDKs and test components with published WIT
+      if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+      shell: bash
+      run: echo 'TWR_WIT_SOURCE=registry' >> "$GITHUB_ENV"
+
     - name: Fetch WIT dependencies
       if: inputs.fetch == 'true'
       shell: bash
