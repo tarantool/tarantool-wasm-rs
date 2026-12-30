@@ -35,6 +35,11 @@ func check(name string) (result string) {
 		}
 	}()
 	switch name {
+	case "get":
+		row, e := users.Get(uint64(1))
+		must(e)
+		rowsEqual(row, 1, "one")
+		assert(len(row) == 3 && row[2] == nil)
 	case "crud":
 		must(users.Truncate())
 		row, e := users.Insert([]any{uint64(1), "one"})
@@ -66,6 +71,8 @@ func check(name string) (result string) {
 		assert(errors.As(e, &te))
 		assert(te.Code != 0 && te.Type != "")
 		assert(errors.Is(e, &twr.Error{Code: te.Code}))
+		row, e = users.Get("wrong key type")
+		assert(row == nil && errors.As(e, &te) && te.Code != 0)
 	case "indexes":
 		must(users.Truncate())
 		for n := uint64(1); n <= 3; n++ {

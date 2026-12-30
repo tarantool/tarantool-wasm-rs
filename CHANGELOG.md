@@ -42,7 +42,9 @@ through `wasi:cli/command`.
 ### New features
 
 `index.get-bytes` reads and copies a tuple in one TX job. The Python and
-JavaScript SDKs use it for `get`.
+JavaScript SDKs use it for `get`. The Go SDK uses it for `Index.Get` and
+`Space.Get`. Go tests that inject a `bindings.Caller` should handle
+`index.GetBytes` and return the encoded row or `nil` for a missing key.
 
 `index.get-many-bytes` reads up to 32 keys from one index in a single
 TX job. Python exposes `get_many` and JavaScript exposes `getMany` on

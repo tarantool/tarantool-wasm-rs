@@ -16,8 +16,7 @@ type fake struct {
 func (f *fake) Call(op string, a ...any) (any, error) { return f.fn(op, a...) }
 func TestSchemaAndRows(t *testing.T) {
 	id := uint32(1)
-	released := 0
-	seen := []uint32{}
+	var seen []types.Index
 	f := &fake{fn: func(op string, a ...any) (any, error) {
 		switch op {
 		case "database.SpaceByName":
@@ -25,15 +24,9 @@ func TestSchemaAndRows(t *testing.T) {
 		case "database.IndexByName":
 			s := a[0].(types.Space)
 			return types.Index{ID: id + 10, SpaceID: s.ID}, nil
-		case "index.Get":
-			i := a[0].(types.Index)
-			seen = append(seen, i.SpaceID)
-			return types.BoxTuple{Handle: 1}, nil
-		case "box-tuple.ToBytes":
+		case "index.GetBytes":
+			seen = append(seen, a[0].(types.Index))
 			return []byte{0x92, 1, 0xa1, 'a'}, nil
-		case "box-tuple.Release":
-			released++
-			return nil, nil
 		}
 		return nil, fmt.Errorf("unexpected %s", op)
 	}}
@@ -47,8 +40,53 @@ func TestSchemaAndRows(t *testing.T) {
 		}
 		id++
 	}
-	if released != 2 || !reflect.DeepEqual(seen, []uint32{1, 2}) {
-		t.Fatal(released, seen)
+	want := []types.Index{{SpaceID: 1, ID: 11}, {SpaceID: 2, ID: 12}}
+	if !reflect.DeepEqual(seen, want) {
+		t.Fatalf("resolved indexes = %v, want %v", seen, want)
+	}
+}
+
+func TestGetBytes(t *testing.T) {
+	hostErr := &Error{Code: 42, Message: "lookup failed"}
+	for _, tc := range []struct {
+		name string
+		data any
+		err  error
+		want []any
+	}{
+		{"hit", []byte{0x92, 1, 0xc0}, nil, []any{uint64(1), nil}},
+		{"miss", nil, nil, nil},
+		{"host error", nil, hostErr, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			c := New(&fake{fn: func(op string, args ...any) (any, error) {
+				calls++
+				if op != "index.GetBytes" || len(args) != 2 || args[0] != (types.Index{SpaceID: 42}) ||
+					!reflect.DeepEqual(args[1], []byte{0x91, 1}) {
+					t.Fatalf("unexpected call %s(%v)", op, args)
+				}
+				return tc.data, tc.err
+			}})
+			row, err := c.Space(42).Get(1)
+			if calls != 1 || err != tc.err || !reflect.DeepEqual(row, tc.want) {
+				t.Fatalf("calls=%d row=%v err=%v", calls, row, err)
+			}
+		})
+	}
+}
+
+func TestGetRejectsInvalidTuple(t *testing.T) {
+	for _, data := range [][]byte{{0xc1}, {0xc0}, {0x01}, {0x90, 0x90}} {
+		c := New(&fake{fn: func(op string, _ ...any) (any, error) {
+			if op != "index.GetBytes" {
+				t.Fatalf("unexpected %s", op)
+			}
+			return data, nil
+		}})
+		if row, err := c.Space(1).Get(1); err == nil || row != nil {
+			t.Fatalf("Get decoded %x as %v, err=%v", data, row, err)
+		}
 	}
 }
 func TestTupleDecodeCleanup(t *testing.T) {

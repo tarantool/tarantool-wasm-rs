@@ -135,15 +135,29 @@ func (i *Index) MemorySize() (uint64, error) {
 	}
 	return call[uint64](i.space.c, "index.MemorySize", r)
 }
-func (i *Index) Get(k any) ([]any, error) { return i.read("index.Get", k) }
-func (i *Index) Min(k any) ([]any, error) { return i.read("index.Min", k) }
-func (i *Index) Max(k any) ([]any, error) { return i.read("index.Max", k) }
-func (i *Index) read(op string, k any) ([]any, error) {
+func (i *Index) resolveKey(k any) (types.Index, []byte, error) {
 	b, e := key(k)
+	if e != nil {
+		return types.Index{}, nil, e
+	}
+	r, e := i.resolve()
+	return r, b, e
+}
+func (i *Index) Get(k any) ([]any, error) {
+	r, b, e := i.resolveKey(k)
 	if e != nil {
 		return nil, e
 	}
-	r, e := i.resolve()
+	v, present, e := unpackOptional(i.space.c.host.Call("index.GetBytes", r, b))
+	if e != nil || !present {
+		return nil, e
+	}
+	return tupleValues(v)
+}
+func (i *Index) Min(k any) ([]any, error) { return i.read("index.Min", k) }
+func (i *Index) Max(k any) ([]any, error) { return i.read("index.Max", k) }
+func (i *Index) read(op string, k any) ([]any, error) {
+	r, b, e := i.resolveKey(k)
 	if e != nil {
 		return nil, e
 	}

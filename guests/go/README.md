@@ -7,8 +7,8 @@ Tarantool-Wasm-Rs; it is not a network client for standalone Go applications.
 The SDK covers spaces and indexes, CRUD and iteration, tuples and key definitions,
 transactions, sequences, sessions and iproto, diagnostics, logging and metrics.
 It includes raw Tarantool bindings, optional Lua callbacks and a WASI network
-adapter for TinyGo's `net` and `net/http`. Zlib and copied index reads are
-available only through the raw API. The repository license applies.
+adapter for TinyGo's `net` and `net/http`. Use the raw API for zlib, batch
+reads and index lookups that return a tuple handle. The repository license applies.
 
 ## Install the archive
 
@@ -164,7 +164,9 @@ single-element array; nil scan keys mean an empty key.
 
 ## Resources and errors
 
-Ordinary CRUD returns values and closes the temporary tuple on every path.
+`Space.Get` and `Index.Get` decode the MessagePack row returned by
+`index.get-bytes` without acquiring a tuple handle. Other CRUD operations
+that acquire a temporary tuple close it on every path.
 For explicit handles, use `Box.NewTuple`, `NewKeyDef`, `NewTupleFormat`, and
 `DefaultTupleFormat`. Each returned object owns one reference. Use `defer Close`.
 Tuple/format `Copy` retains another reference; key definition `Copy` duplicates.
@@ -222,7 +224,9 @@ the corresponding WIT release; raw iterators/callbacks use `ResourceDrop`.
 `index.GetBytes` and `index.GetManyBytes` return MessagePack bytes without tuple handles.
 `raw/docs/adder/zlib` exposes only `Compress`, `Decompress`, `Crc32`, `Adler32`.
 For native unit tests, inject `bindings.Caller` into `New` or use
-`luacallback.OpenWithBindings`. Native raw host calls panic because no host exists.
+`luacallback.OpenWithBindings`. For `Get`, handle `index.GetBytes` and return
+the encoded row as `[]byte` or `nil` for a missing key. Native raw host calls
+panic because no host exists.
 
 ## Transactions and runtime restrictions
 
