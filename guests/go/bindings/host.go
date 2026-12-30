@@ -244,8 +244,8 @@ func (Host) Call(operation string, a ...any) (any, error) {
 			return nil, FromRecord(*e)
 		}
 		return optional(*r.OK()), nil
-	case "index.Get":
-		r := index.Get(a[0].(index.Index), types.MsgpackValue(cm.ToList(a[1].([]byte))))
+	case "index.GetBytes":
+		r := index.GetBytes(a[0].(index.Index), types.MsgpackValue(cm.ToList(a[1].([]byte))))
 		if e := r.Err(); e != nil {
 			return nil, FromRecord(*e)
 		}

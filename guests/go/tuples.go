@@ -48,6 +48,9 @@ func (t *Tuple) Values() ([]any, error) {
 	if e != nil {
 		return nil, e
 	}
+	return tupleValues(v)
+}
+func tupleValues(v any) ([]any, error) {
 	a, ok := v.([]any)
 	if !ok {
 		return nil, fmt.Errorf("twr: host tuple is not an array")

@@ -114,7 +114,7 @@
       "optional-wasi-network"
     ],
     "raw_only": [
-      "index.get-bytes",
+      "index.get",
       "index.get-many-bytes",
       "zlib"
     ],

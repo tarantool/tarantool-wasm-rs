@@ -29,7 +29,7 @@ import (
 )
 
 // Every entry contains real method/function references, checked by the Go compiler.
-// Copied index reads and zlib are available only through the raw API.
+// Handle-based get, batch reads and zlib are available only through the raw API.
 var apiCoverage = map[string]struct{ SDK, Raw any }{
 	"metrics/uptime":               {(*twr.Client).Uptime, metrics.Uptime},
 	"box-tuple/iterator.new":       {(*twr.Tuple).Cursor, boxtuple.IteratorNew},
@@ -73,8 +73,8 @@ var apiCoverage = map[string]struct{ SDK, Raw any }{
 	"index/tuple-count":            {(*twr.Index).TupleCount, index.TupleCount},
 	"index/memory-size":            {(*twr.Index).MemorySize, index.MemorySize},
 	"index/random":                 {(*twr.Index).Random, index.Random},
-	"index/get":                    {(*twr.Index).Get, index.Get},
-	"index/get-bytes":              {nil, index.GetBytes},
+	"index/get":                    {nil, index.Get},
+	"index/get-bytes":              {(*twr.Index).Get, index.GetBytes},
 	"index/get-many-bytes":         {nil, index.GetManyBytes},
 	"index/min":                    {(*twr.Index).Min, index.Min},
 	"index/max":                    {(*twr.Index).Max, index.Max},
@@ -182,7 +182,7 @@ func TestReleasedWITCoverage(t *testing.T) {
 			t.Errorf("WIT function %s lacks SDK/raw mapping", fn)
 		}
 		if entry.SDK == nil && !strings.HasPrefix(fn, "zlib/") &&
-			fn != "index/get-bytes" && fn != "index/get-many-bytes" {
+			fn != "index/get" && fn != "index/get-many-bytes" {
 			t.Errorf("%s lacks public SDK method", fn)
 		}
 	}

@@ -109,6 +109,15 @@ for _, name in ipairs({'lua-callback', 'zlib'}) do
     end
 end
 
+g.test_get_tx_calls = function(cg)
+    cg.users:insert{1, 'one', box.NULL}
+
+    local before = wasm.stats().tx_wait.count
+    t.assert_equals(wasm.call(cg.base, 'check', 'get'), 'ok')
+    -- One space name lookup and one get-bytes, with no tuple handle to release.
+    t.assert_equals(wasm.stats().tx_wait.count - before, 2)
+end
+
 g.test_schema_changes = function(cg)
     t.assert_equals(wasm.call(cg.base, 'check', 'crud'), 'ok')
 
